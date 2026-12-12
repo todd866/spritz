@@ -166,3 +166,17 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for module details and how th
 
 - Code: [MIT License](LICENSE)
 - Bundled emoji catalog (`emojibase-data` v16), English lexicon (`hermitdave/FrequencyWords`), and Rust crate attributions: [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)
+
+### Checking Fn after a ChatGPT update
+
+Spritz distinguishes a quick Fn tap from a hold at 300 ms. The macOS event tap returns the original modifier event, so ChatGPT can receive it independently. ChatGPT owns the microphone, transcription and initial insertion in pass-through mode. Spritz can offer a separate local review of a change in the focused field. The settings indicator observes ChatGPT's helper process. It does not route audio.
+
+The helper may start after the main app. Spritz rechecks after 1, 2, 4, 8, 15 and 30 seconds before returning to once per minute. A process query error shows “Fn status unavailable”. This alone does not establish that dictation failed.
+
+Run the local diagnostic after a normal hold.
+
+```sh
+python3 scripts/check_dictation.py --hours 24
+```
+
+The command reads bundle metadata, the Fn keybinding and local startup events since the later of the requested cutoff or the bundle modification time. It does not initiate recording, request permissions, read the clipboard, launch ChatGPT, save transcripts or send a network request. The output contains aggregate counts only. Missing observations or a changed log format are inconclusive. A completion event measures the renderer’s lifecycle. Confirm insertion separately in a disposable text field. The median measures the interval between release and completion, excluding speech time.

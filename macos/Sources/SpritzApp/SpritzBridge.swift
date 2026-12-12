@@ -94,6 +94,7 @@ struct SpritzSnapshot: Codable, Equatable {
     let voiceMode: String
     let chatgptRunning: Bool
     let chatgptFnHookActive: Bool
+    let chatgptHookLabel: String?
     let totalEmojiInserted: UInt64
     let configPath: String
     let picker: PickerViewDTO?

@@ -189,6 +189,7 @@ pub extern "C" fn spritz_preview_snapshot_json(
         voice_mode: cfg.voice_mode,
         chatgpt_running: true,
         chatgpt_fn_hook_active: true,
+        chatgpt_hook_label: "ChatGPT Dictate".into(),
         total_emoji_inserted: st.total_emoji_inserted,
         config_path: SpritzConfig::default_path().to_string_lossy().into_owned(),
         picker: Some(crate::engine::PickerViewDto {

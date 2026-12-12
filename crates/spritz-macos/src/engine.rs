@@ -170,6 +170,7 @@ pub struct SnapshotDto {
     pub voice_mode: VoiceMode,
     pub chatgpt_running: bool,
     pub chatgpt_fn_hook_active: bool,
+    pub chatgpt_hook_label: String,
     pub total_emoji_inserted: u64,
     pub config_path: String,
     pub picker: Option<PickerViewDto>,
@@ -1241,6 +1242,10 @@ impl SpritzEngine {
     // MARK: - Touch Bar Bridge
 
     pub fn publish_touchbar(&mut self, force: bool) {
+        // Deliver background probe changes on the existing main-thread heartbeat.
+        if self.chatgpt_watch.take_change() {
+            self.notify_ui();
+        }
         let quick = self.build_quick_emoji();
         let front_pid = self.focus_cache.focused_pid.unwrap_or(0);
         let matches = self.focus_cache.focused_pid.is_some();
@@ -1657,6 +1662,7 @@ impl SpritzEngine {
 
         let sec_pid = secure_input_holder_pid().unwrap_or(0);
         let sec_enabled = is_secure_event_input_enabled();
+        let (chatgpt_running, chatgpt_fn_hook_active, hook_label) = self.chatgpt_watch.snapshot();
 
         SnapshotDto {
             visible: self.picker_visible,
@@ -1680,8 +1686,9 @@ impl SpritzEngine {
             needs_logout_for_globe: self.needs_logout_for_globe,
             refinement_provider: self.config.refinement_provider,
             voice_mode: self.config.voice_mode,
-            chatgpt_running: self.chatgpt_watch.is_running(),
-            chatgpt_fn_hook_active: self.chatgpt_watch.is_fn_hook_active(),
+            chatgpt_running,
+            chatgpt_fn_hook_active,
+            chatgpt_hook_label: hook_label.into(),
             total_emoji_inserted: self.state.total_emoji_inserted,
             config_path: self.config_path.to_string_lossy().into_owned(),
             picker,
@@ -1796,6 +1803,7 @@ impl SpritzEngine {
             voice_mode: self.config.voice_mode,
             chatgpt_running: true,
             chatgpt_fn_hook_active: true,
+            chatgpt_hook_label: "ChatGPT Dictate".into(),
             total_emoji_inserted: self.state.total_emoji_inserted,
             config_path: self.config_path.to_string_lossy().into_owned(),
             picker: Some(PickerViewDto {

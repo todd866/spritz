@@ -121,7 +121,7 @@ struct SettingsView: View {
                     Image(systemName: s.chatgptFnHookActive ? "checkmark.circle.fill" : "circle.dotted")
                         .font(.system(size: 11))
                         .foregroundStyle(s.chatgptFnHookActive ? .green : .secondary)
-                    Text(s.chatgptFnHookActive ? "ChatGPT Dictate" : "ChatGPT idle")
+                    Text(s.chatgptHookLabel ?? (s.chatgptFnHookActive ? "ChatGPT Dictate" : "Fn status unavailable"))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
