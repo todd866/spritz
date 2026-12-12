@@ -217,3 +217,17 @@ On macOS 27 or later, **Compare with Apple** is off at launch. Enabling it requi
 Review a sample to score the alternatives available when review opened against the same confirmed wording. Fewer word edits wins, with an exact match breaking ties. Missing results are skipped. History includes per-source edit counts, exact-match flags and Apple completion time when available. Apple timing runs from release to final result. The inserted-text timing also includes field polling and three consecutive matching reads. Compare similar samples, including names, numbers and medical terms, before drawing conclusions about accuracy or speed.
 
 Run `lean +leanprover/lean4:v4.36.0 --run proofs/Context.lean | diff - proofs/context.txt` to regenerate and compare the decision and settling cases replayed by Rust.
+
+#### Remember a correction
+
+Switch between **Inserted**, **Nearby** and **Apple** to inspect the available results without changing the reference text. For **Names** and **Technical** reviews, Spritz can offer **Remember** for a single replacement of up to three spoken words with one mixed-case name. The checkbox starts off and resets when you edit the reference or change topic. Only select it for a pair you want to keep.
+
+Checked pairs are stored separately from history in the owner-only file `~/Library/Application Support/Spritz/dictation-spellings.json`. Up to 128 pairs remain until **Forget spellings…** is used. **Clear history…** deletes comparison records only. Manual config aliases take precedence and are unaffected by both controls. A remembered spelling still requires the target name nearby and explicit use. No personal vocabulary is sent to a transcription service by this feature.
+
+The report groups paired word edits and wins by ChatGPT build and topic. Time percentiles use nearest ranks over the same timed pairs in each group. Apple time ends at the local final result. Inserted time ends at the stable field observation. A low sample count or selective reviews limit what the comparison can tell you.
+
+Check the opt-in decision with `lean +leanprover/lean4:v4.36.0 --run proofs/Spelling.lean | diff - proofs/spelling.txt`.
+
+### Verified local upgrade
+
+Both Mac install scripts use `scripts/install-verified.sh`. To verify a signed candidate without touching the running application, run `scripts/install-verified.sh target/bundle-release/Spritz.app --check`. Installation verifies the staged bundle and backs up the installed copy before stopping it. The installer exchanges bundles atomically, starts Spritz in the background and verifies the new process and keyboard event tap. Failed launch checks trigger rollback. An unavailable existing tap stops the update before shutdown. This procedure preserves the ChatGPT Fn binding.

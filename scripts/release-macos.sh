@@ -99,35 +99,5 @@ echo "Built release artifact: $DMG_PATH"
 cat "${DMG_PATH}.sha256"
 
 if (( INSTALL )); then
-  DEST="/Applications/Spritz.app"
-  pkill -x Spritz || true
-  for _ in $(seq 1 20); do
-    pgrep -x Spritz >/dev/null || break
-    sleep 0.1
-  done
-  rsync -a --delete "$APP/" "$DEST/"
-  if (( NOTARIZE )); then
-    spctl -a -t exec "$DEST"
-  fi
-  codesign --verify --deep --strict "$DEST"
-  open -g "$DEST"
-  sleep 1.5
-  NEW_PID="$(pgrep -x Spritz || true)"
-  if [[ -z "$NEW_PID" ]]; then
-    echo "error: Spritz did not stay running after install" >&2
-    exit 1
-  fi
-  echo "Installed and launched $DEST (PID $NEW_PID)"
-  swift -e '
-  import CoreGraphics
-  var count: UInt32 = 0
-  CGGetEventTapList(0, nil, &count)
-  var list = [CGEventTapInformation](repeating: CGEventTapInformation(), count: Int(count))
-  CGGetEventTapList(count, &list, &count)
-  let matched = list.filter { $0.tappingProcess == '"$NEW_PID"' }
-  for tap in matched {
-      print("CGEventTap pid=\(tap.tappingProcess) enabled=\(tap.enabled) events=0x\(String(tap.eventsOfInterest, radix: 16))")
-  }
-  if matched.isEmpty || matched.contains(where: { !$0.enabled }) { exit(1) }
-  '
+  "$REPO_ROOT/scripts/install-verified.sh" "$APP"
 fi

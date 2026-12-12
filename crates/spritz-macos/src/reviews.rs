@@ -59,35 +59,34 @@ fn format_reviews(rows: &[Review], day: i64) -> String {
     }
     let mut groups = std::collections::BTreeMap::new();
     for r in rows {
-        let build = r.context.chatgpt_build;
-        let stats = groups
-            .entry((build, format!("{:?}", r.topic)))
-            .or_insert((0, 0, 0));
-        stats.0 += 1;
-        stats.1 += r.edits.total();
-        stats.2 += r.intended_words;
+        groups
+            .entry((r.context.chatgpt_build, format!("{:?}", r.topic)))
+            .or_insert_with(Vec::new)
+            .push(r);
     }
     let mut summary = String::from("Reviewed samples only");
-    for ((build, topic), (count, changes, words)) in groups {
+    for ((build, topic), samples) in groups {
         let label = build
             .map(|n| format!("Build {n}"))
             .unwrap_or_else(|| "Unknown build".into());
+        let changes = samples.iter().map(|r| r.edits.total()).sum::<usize>();
+        let words = samples.iter().map(|r| r.intended_words).sum::<usize>();
+        let count = samples.len();
         summary.push_str(&format!(
             "\n{label} · {topic} · {count} reviewed · edits {changes} · words {words}"
         ));
-    }
-    for (label, nearby) in [("Nearby", true), ("Apple", false)] {
-        let mut counts = [0usize; 3];
-        for r in rows {
-            if let Some(other) = if nearby {
-                r.nearby_edits
-            } else {
-                r.apple_edits
-            } {
-                let exact = if nearby {
-                    r.nearby_exact
+        for (label, nearby) in [("Nearby", true), ("Apple", false)] {
+            let mut counts = [0usize; 3];
+            let mut apple = Vec::new();
+            let mut inserted = Vec::new();
+            let mut totals = [0usize; 3];
+            for r in &samples {
+                let (Some(other), exact) = (if nearby {
+                    (r.nearby_edits, r.nearby_exact)
                 } else {
-                    r.apple_exact
+                    (r.apple_edits, r.apple_exact)
+                }) else {
+                    continue;
                 };
                 let i = match r.compare_alternative(other, exact) {
                     std::cmp::Ordering::Less => 0,
@@ -95,13 +94,35 @@ fn format_reviews(rows: &[Review], day: i64) -> String {
                     std::cmp::Ordering::Greater => 2,
                 };
                 counts[i] += 1;
+                totals[0] += other;
+                totals[1] += r.edits.total();
+                totals[2] += r.intended_words;
+                if !nearby {
+                    if let Some(ms) = r.apple_ms {
+                        apple.push(ms);
+                        inserted.push(r.context.observed_ms);
+                    }
+                }
             }
-        }
-        if counts.iter().sum::<usize>() > 0 {
+            let pairs = counts.iter().sum::<usize>();
+            if pairs == 0 {
+                continue;
+            }
             summary.push_str(&format!(
-                "\n{label} vs inserted · {} better · {} tied · {} worse",
-                counts[0], counts[1], counts[2]
+                "\n{label} vs inserted · {} better · {} tied · {} worse\n{pairs}/{count} paired · {} vs {} edits · words {}",
+                counts[0], counts[1], counts[2], totals[0], totals[1], totals[2]
             ));
+            if !apple.is_empty() {
+                let n = apple.len();
+                apple.sort_unstable();
+                inserted.sort_unstable();
+                let p50 = (n - 1) / 2;
+                let p95 = (95 * n).div_ceil(100) - 1;
+                summary.push_str(&format!(
+                    "\n{n} timed · p50 {} vs {} ms · p95 {} vs {} ms",
+                    apple[p50], inserted[p50], apple[p95], inserted[p95]
+                ));
+            }
         }
     }
     let mut lines = vec![summary];
@@ -183,6 +204,9 @@ mod tests {
         assert!(text.contains("Nearby vs inserted · 1 better · 0 tied · 0 worse"));
         assert!(text.contains("Apple vs inserted · 0 better · 0 tied · 1 worse"));
         assert!(text.contains("Apple 350 ms"));
+        assert!(text.contains("1/2 paired · 1 vs 0 edits · words 1"));
+        assert!(text.contains("1 timed · p50 350 vs 1020 ms"));
+        assert!(!text.split("Build 124").last().unwrap().contains("paired"));
         assert!(text.contains("Build 123 · Names · 2 reviewed · edits 1 · words 2"));
         assert!(text.contains("Build 124 · Names · 1 reviewed · edits 1 · words 1"));
         assert!(!text.contains("sprint") && !text.contains("Spritz"));

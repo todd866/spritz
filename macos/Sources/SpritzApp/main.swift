@@ -119,7 +119,7 @@ private func renderHeadlessPreviews(to outDir: URL) {
     renderView(PickerRootView(bridge: altBridge, editableSearch: false), size: altSize, dark: false, to: outDir.appendingPathComponent("picker-alternatives-light.png"))
     renderView(PickerRootView(bridge: altBridge, editableSearch: false), size: altSize, dark: true, to: outDir.appendingPathComponent("picker-alternatives-dark.png"))
 
-    let sample = ReviewSource(session: 1, candidate: "Open Spritz and check the dictation results.", text: "Open sprint and check the dictation results.")
+    let sample = ReviewSource(session: 1, candidate: "Open Spritz and check the dictation results.", text: "Open sprint and check the dictation results.", nearby: "Open Spritz and check the dictation results.", apple: "Open sprint and check the dictation results.")
     for dark in [false, true] {
         renderView(DictationReview(bridge: idleBridge, source: sample, preview: true), size: CGSize(width: 520, height: 510),
                    dark: dark, to: outDir.appendingPathComponent(dark ? "review-dark.png" : "review-light.png"))

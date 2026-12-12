@@ -253,3 +253,107 @@ fn late_results_cannot_replace_a_new_hold() {
     trial.accept(3, "blocked", 4.);
     assert!(trial.result.is_none());
 }
+
+fn allow(topic: bool, single: bool, safe: bool, requested: bool) -> bool {
+    topic && single && safe && requested
+}
+
+/// Extract one substitution. Everything outside the two spans must match
+/// byte for byte, including punctuation, digits and whitespace.
+pub fn spelling(
+    original: &str,
+    intended: &str,
+    topic: crate::feedback::Topic,
+    requested: bool,
+) -> Option<(String, String)> {
+    use crate::feedback::Topic;
+    if original.len().max(intended.len()) > 16000 {
+        return None;
+    }
+    let a: Vec<_> = original.unicode_word_indices().take(513).collect();
+    let b: Vec<_> = intended.unicode_word_indices().take(513).collect();
+    if a.len().max(b.len()) > 512 || a.len() < b.len() || a.len() > b.len() + 2 {
+        return None;
+    }
+    let i = a.iter().zip(&b).position(|(x, y)| x.1 != y.1)?;
+    let (from, _) = a[i];
+    let (last, w) = a[i + a.len() - b.len()];
+    let end = last + w.len();
+    let (to, target) = b[i];
+    let spoken = &original[from..end];
+    let single =
+        original[..from] == intended[..to] && original[end..] == intended[to + target.len()..];
+    let safe = valid_pair(spoken, target)
+        && bare(original, from, end)
+        && bare(intended, to, to + target.len());
+    allow(
+        matches!(topic, Topic::Names | Topic::Technical),
+        single,
+        safe,
+        requested,
+    )
+    .then(|| (spoken.to_ascii_lowercase(), target.to_owned()))
+}
+
+pub fn valid_pair(spoken: &str, target: &str) -> bool {
+    let letters = |x: &str| !x.is_empty() && x.bytes().all(|c| c.is_ascii_alphabetic());
+    (4..=60).contains(&spoken.len())
+        && (4..=42).contains(&target.len())
+        && spoken.split(' ').count() <= 3
+        && spoken.split(' ').all(letters)
+        && letters(target)
+        && target.bytes().any(|c| c.is_ascii_uppercase())
+        && target.bytes().any(|c| c.is_ascii_lowercase())
+        && spoken != target
+        && !spoken.split(' ').any(|w| {
+            matches!(
+                w.to_ascii_lowercase().as_str(),
+                "no" | "not"
+                    | "never"
+                    | "none"
+                    | "without"
+                    | "negative"
+                    | "positive"
+                    | "left"
+                    | "right"
+            )
+        })
+}
+
+#[test]
+fn learn_only_the_explicit_pair() {
+    use crate::feedback::Topic::*;
+    assert_eq!(
+        spelling("👋 open sprint.", "👋 open Spritz.", Names, true),
+        Some(("sprint".into(), "Spritz".into()))
+    );
+    assert_eq!(
+        spelling("open swift ui", "open SwiftUI", Technical, true),
+        Some(("swift ui".into(), "SwiftUI".into()))
+    );
+    for (a, b, t, r) in [
+        ("sprint", "Spritz", Names, false),
+        ("sprint", "Spritz", Medical, true),
+        ("sprint", "Spritz", General, true),
+        ("10 mg", "Ten", Numbers, true),
+        ("no allergy", "Allergy", Names, true),
+        ("left", "Right", Names, true),
+        ("open sprint now", "open Spritz later", Technical, true),
+        ("a@sprint.org", "a@Spritz.org", Names, true),
+        ("sprint!", "Spritz.", Names, true),
+        ("hello", "hello", Names, true),
+    ] {
+        assert!(spelling(a, b, t, r).is_none(), "{a}");
+    }
+    let mut out = String::new();
+    for t in [false, true] {
+        for s in [false, true] {
+            for v in [false, true] {
+                for r in [false, true] {
+                    out.push_str(&format!("{t} {s} {v} {r} {}\n", allow(t, s, v, r)));
+                }
+            }
+        }
+    }
+    assert_eq!(out, include_str!("../../../proofs/spelling.txt"));
+}

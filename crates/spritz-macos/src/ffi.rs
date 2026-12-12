@@ -539,7 +539,28 @@ pub extern "C" fn spritz_review_source(engine: *const SpritzEngine) -> *mut c_ch
     let Some(d) = (unsafe { engine.as_ref() }).and_then(|e| e.draft.as_ref()).filter(|d| d.fresh()) else {
         return std::ptr::null_mut();
     };
-    into_c_string(serde_json::json!({"session":d.session, "text":d.text, "candidate":d.candidate}).to_string())
+    into_c_string(serde_json::json!({"session":d.session, "text":d.text, "candidate":d.candidate, "nearby":d.nearby, "apple":d.apple.as_ref().map(|x| &x.0)}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn spritz_forget_spellings(engine: *mut SpritzEngine) -> bool {
+    unsafe { engine.as_mut() }.is_some_and(|e| e.spellings.clear().is_ok())
+}
+
+#[no_mangle]
+pub extern "C" fn spritz_spelling_preview(engine: *const SpritzEngine, session: u64,
+    topic: *const c_char, intended: *const c_char) -> *mut c_char {
+    let preview = (|| {
+        let eng = unsafe { engine.as_ref() }?;
+        let draft = eng.draft.as_ref().filter(|d| d.session == session && d.fresh())?;
+        let topic = serde_json::from_value(serde_json::Value::String(cstr_to_string(topic)?)).ok()?;
+        let (a,b) = spritz_core::nearby::spelling(&draft.text, &cstr_to_string(intended)?, topic, true)?;
+        if eng.config.context_aliases.contains_key(&a) || eng.spellings.entries.contains_key(&a)
+            || eng.spellings.entries.len() >= 128
+            || eng.spellings.entries.len() + eng.config.context_aliases.len() >= 256 { return None; }
+        Some(format!("{a} → {b}"))
+    })();
+    into_c_string(preview.unwrap_or_default())
 }
 
 #[no_mangle]
@@ -548,16 +569,17 @@ pub extern "C" fn spritz_confirm_review(
     session: u64,
     topic: *const c_char,
     intended: *const c_char,
+    remember: bool,
 ) -> *mut c_char {
     let result = (|| {
         let eng = unsafe { engine.as_mut() }.ok_or("No active session.")?;
         let topic = serde_json::from_value(serde_json::Value::String(
             cstr_to_string(topic).unwrap_or_default(),
         )).map_err(|_| "Unknown topic.")?;
-        eng.confirm_review(session, topic, &cstr_to_string(intended).unwrap_or_default())
+        eng.confirm_review(session, topic, &cstr_to_string(intended).unwrap_or_default(), remember)
     })();
     into_c_string(match result {
-        Ok(history) => serde_json::json!({"history": history}),
+        Ok((history, saved)) => serde_json::json!({"history": history, "remembered": saved.to_string()}),
         Err(error) => serde_json::json!({"error": error}),
     }.to_string())
 }

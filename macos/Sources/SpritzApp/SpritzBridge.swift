@@ -610,6 +610,8 @@ struct ReviewSource: Decodable {
     let session: UInt64
     let candidate: String?
     let text: String
+    var nearby: String?
+    var apple: String?
 }
 
 extension SpritzBridge {
@@ -643,9 +645,19 @@ extension SpritzBridge {
         return try? JSONDecoder().decode(ReviewSource.self, from: data)
     }
 
-    func confirmReview(_ session: UInt64, topic: String, intended: String) -> [String:String] {
+    func previewSpelling(_ session: UInt64, topic: String, intended: String) -> String {
+        guard let engine, !intended.utf8.contains(0), intended.utf8.count <= 16000 else { return "" }
+        return reviewString(spritz_spelling_preview(engine, session, topic, intended))
+    }
+
+    func forgetSpellings() -> Bool {
+        guard let engine else { return false }
+        return spritz_forget_spellings(engine)
+    }
+
+    func confirmReview(_ session: UInt64, topic: String, intended: String, remember: Bool) -> [String:String] {
         guard let engine, !intended.utf8.contains(0) else { return ["error":"Invalid input."] }
-        let response = reviewString(spritz_confirm_review(engine, session, topic, intended))
+        let response = reviewString(spritz_confirm_review(engine, session, topic, intended, remember))
         return (try? JSONDecoder().decode([String:String].self, from: Data(response.utf8)))
             ?? ["error":"Unable to read the result."]
     }

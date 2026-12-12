@@ -194,6 +194,7 @@ pub struct SpritzEngine {
     state_path: PathBuf,
     telemetry_path: PathBuf,
     pub config: SpritzConfig,
+    pub(crate) spellings: crate::spellings::Spellings,
     pub state: SpritzState,
     pub telemetry: TelemetryStore,
     telemetry_dirty: u32,
@@ -282,6 +283,7 @@ impl SpritzEngine {
             state_path,
             telemetry_path,
             config,
+            spellings: Default::default(),
             state,
             telemetry,
             telemetry_dirty: 0,
@@ -1287,7 +1289,11 @@ impl SpritzEngine {
                     && self.focus_cache.element.as_ref() == self.dictation_element.as_ref();
                 let timely = context.is_some_and(|c| c.observed_ms <= 4000);
                 let proposed = self.review_anchor.as_ref().filter(|_| supported && timely)
-                    .and_then(|a| a.nearby_suggestion(&self.config.context_aliases));
+                    .and_then(|a| {
+                        let mut aliases = self.spellings.entries.clone();
+                        aliases.extend(self.config.context_aliases.clone());
+                        a.nearby_suggestion(&aliases)
+                    });
                 if spritz_core::nearby::recommend(safe, current, supported, proposed.is_some(), timely) {
                     if let Some(text) = proposed {
                         self.dictation.offer_context(text);
@@ -1330,7 +1336,7 @@ impl SpritzEngine {
         true
     }
 
-    pub fn confirm_review(&mut self, id: u64, topic: Topic, intended: &str) -> Result<String, &'static str> {
+    pub fn confirm_review(&mut self, id: u64, topic: Topic, intended: &str, remember: bool) -> Result<(String, bool), &'static str> {
         let valid = may_save(
             self.review_context.is_some_and(|(sid, _)| sid == id),
             self.draft.as_ref().is_some_and(|d| d.session == id),
@@ -1354,11 +1360,18 @@ impl SpritzEngine {
                 review.apple_ms = Some(*ms);
             }
         }
+        let pair = spritz_core::nearby::spelling(&draft.text, intended, topic, remember);
+        if remember && pair.is_none() { return Err("Check the spelling before saving."); }
         let result = crate::reviews::report(Some(review), false).map_err(|_| "Could not save local review.")?;
         self.draft = None;
         self.review_anchor = None;
         self.review_context = None;
-        Ok(result)
+        let remembered = pair.is_some_and(|(key,value)| {
+            !self.config.context_aliases.contains_key(&key)
+                && self.config.context_aliases.len() + self.spellings.entries.len() < 256
+                && self.spellings.add((key,value)).is_ok()
+        });
+        Ok((result, remembered))
     }
 
     // MARK: - Touch Bar Bridge

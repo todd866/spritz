@@ -15,7 +15,7 @@ final class DictationReviewWindow: NSWindow {
         title = "Dictation review"
         isReleasedWhenClosed = false
         isRestorable = false
-        contentMinSize = NSSize(width: 420, height: 430)
+        contentMinSize = NSSize(width: 460, height: 510)
         contentView = NSHostingView(rootView: DictationReview(bridge: bridge, source: source))
     }
 
@@ -34,9 +34,15 @@ struct DictationReview: View {
     @State private var history: String
     @State private var message = ""
     @State private var confirmingErase = false
+    @State private var confirmingForget = false
+    @State private var source = "Inserted"
+    @State private var rememberedPair = ""
+    private let preview: Bool
 
     init(bridge: SpritzBridge, source current: ReviewSource?, preview: Bool = false) {
         self.bridge = bridge
+        self.preview = preview
+        _topic = State(initialValue: preview ? "Names" : "General")
         _sample = State(initialValue: current)
         _intended = State(initialValue: current?.candidate ?? current?.text ?? "")
         _history = State(initialValue: preview ? "No saved reviews yet." : bridge.reviewHistory())
@@ -45,10 +51,20 @@ struct DictationReview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let sample {
-                Text("Inserted text").font(.headline)
+                let pair = preview ? "sprint → Spritz" : bridge.previewSpelling(sample.session, topic: topic, intended: intended)
+                let transcript = source == "Apple" ? sample.apple : source == "Nearby" ? sample.nearby : sample.text
+                if sample.apple != nil || sample.nearby != nil {
+                    Picker("Transcript", selection: $source) {
+                        Text("Inserted").tag("Inserted")
+                        if sample.nearby != nil { Text("Nearby").tag("Nearby") }
+                        if sample.apple != nil { Text("Apple").tag("Apple") }
+                    }.pickerStyle(.segmented).labelsHidden()
+                } else {
+                    Text("Inserted text").font(.headline)
+                }
                 ScrollView {
-                    Text(sample.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(minHeight: 48, maxHeight: 92)
+                    Text(transcript ?? sample.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(minHeight: 48, maxHeight: 92).id(source)
                 HStack {
                     Text("What I meant").font(.headline)
                     Spacer()
@@ -75,14 +91,20 @@ struct DictationReview: View {
                     .frame(minHeight: 68)
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
                 HStack {
-                    Text("Saves counts and context only. Leaves your document unchanged.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if !pair.isEmpty {
+                        Toggle(isOn: Binding(get: { rememberedPair == pair }, set: { rememberedPair = $0 ? pair : "" })) {
+                            Text("Remember " + pair).fixedSize(horizontal: false, vertical: true)
+                        }.toggleStyle(.checkbox).help("Store this pair on this Mac for future nearby suggestions.")
+                    } else {
+                        Text("Saves counts and context only.").font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Button(intended == sample.text ? "Confirm exact" : "Save comparison") {
-                        let result = bridge.confirmReview(sample.session, topic: topic, intended: intended)
+                        let remember = !pair.isEmpty && rememberedPair == pair
+                        let result = bridge.confirmReview(sample.session, topic: topic, intended: intended, remember: remember)
                         if let saved = result["history"] {
                             history = saved
-                            discard("Comparison saved on this Mac.")
+                            discard(remember ? (result["remembered"] == "true" ? "Comparison and spelling saved on this Mac." : "Comparison saved. Spelling could not be saved.") : "Comparison saved on this Mac.")
                         } else {
                             message = result["error"] ?? "Unable to save."
                         }
@@ -100,6 +122,13 @@ struct DictationReview: View {
             HStack {
                 Text("Local history").font(.headline)
                 Spacer()
+                Button("Forget spellings…") { confirmingForget = true }.controlSize(.small)
+                    .confirmationDialog("Forget all learned spelling pairs on this Mac?", isPresented: $confirmingForget) {
+                        Button("Forget spellings", role: .destructive) {
+                            rememberedPair = ""
+                            message = bridge.forgetSpellings() ? "Learned spellings deleted." : "Unable to delete spellings."
+                        }
+                    }
                 Button("Clear history…") { confirmingErase = true }.controlSize(.small)
                     .confirmationDialog("Delete all saved dictation comparisons?", isPresented: $confirmingErase) {
                         Button("Delete all", role: .destructive) {
@@ -116,6 +145,8 @@ struct DictationReview: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
+        .onChange(of: intended) { rememberedPair = "" }
+        .onChange(of: topic) { rememberedPair = "" }
         .task(id: sample?.session) {
             guard let id = sample?.session else { return }
             while !Task.isCancelled {
@@ -130,6 +161,7 @@ struct DictationReview: View {
     }
 
     private func discard(_ status: String) {
+        rememberedPair = ""
         sample = nil
         intended = ""
         message = status
