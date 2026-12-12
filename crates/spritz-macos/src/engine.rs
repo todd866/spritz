@@ -17,6 +17,7 @@ use serde::Serialize;
 use spritz_core::config::{SpritzConfig, SpritzState};
 use spritz_core::db::EmojiDatabase;
 use spritz_core::dictation::{DictationReceipt, DictationState, RefinementProvider, VoiceMode};
+use spritz_core::feedback::{may_save, Context, Review, Surface, Topic};
 use spritz_core::emoji::{EmojiCategory, SkinTone};
 use spritz_core::fn_gesture::FnAction;
 use spritz_core::insertion::{BrowserPickPolicy, RecentTypingState};
@@ -230,6 +231,9 @@ pub struct SpritzEngine {
     dictation_expiry_timer: Option<MainTimer>,
     receipt_capture_timer: Option<MainTimer>,
     native_capture: NativeDictationCapture,
+    chatgpt_build: Option<u64>,
+    released_at: Option<f64>,
+    review_context: Option<(u64, Context)>,
     agy_runner: AgyRefinementRunner,
     scroll_slot_seq: u64,
     scroll_grid_seq: u64,
@@ -307,6 +311,9 @@ impl SpritzEngine {
             dictation_expiry_timer: None,
             receipt_capture_timer: None,
             native_capture: NativeDictationCapture::default(),
+            chatgpt_build: None,
+            released_at: None,
+            review_context: None,
             agy_runner: AgyRefinementRunner::default(),
             scroll_slot_seq: 0,
             scroll_grid_seq: 0,
@@ -412,7 +419,8 @@ impl SpritzEngine {
         }
     }
 
-    pub fn set_chatgpt_running(&mut self, running: bool) {
+    pub fn set_chatgpt_running(&mut self, running: bool, build: u64) {
+        self.chatgpt_build = (running && build > 0).then_some(build);
         if self.chatgpt_watch.is_running() != running {
             self.chatgpt_watch.set_chatgpt_running(running);
             self.notify_ui();
@@ -1222,10 +1230,23 @@ impl SpritzEngine {
                 self.record_metric(TelemetryMetric::NativeCaptureTimeout, None);
             }
             NativeCaptureEvent::Captured {
-                gen_id: _,
+                gen_id,
                 text,
                 baseline,
             } => {
+                // The AX worker may already have queued a result before cancellation.
+                if !self.native_capture.current(gen_id) { return; }
+                let context = self.released_at.take().filter(|_| {
+                    baseline.focus_generation == self.focus_cache.bridge_focus_generation
+                        && self.focus_cache.focused_pid == Some(baseline.pid)
+                        && !self.focus_cache.is_secure && !is_secure_event_input_enabled()
+                }).map(|at| Context {
+                    chatgpt_build: self.chatgpt_build,
+                    surface: Surface::from_bundle(&self.focus_cache.front_bundle),
+                    existing_text: !baseline.before.is_empty(),
+                    replaced_selection: baseline.sel_len > 0,
+                    observed_ms: ((monotonic_uptime_secs() - at) * 1000.0).round() as u64,
+                });
                 self.record_metric(TelemetryMetric::NativeTranscriptCaptured, None);
                 self.begin_dictation_alternatives(
                     text,
@@ -1235,8 +1256,37 @@ impl SpritzEngine {
                     baseline.sel_len,
                     false,
                 );
+                self.review_context = context.map(|c| (self.dictation.session_id, c));
             }
         }
+    }
+
+    pub fn review_source(&self) -> Option<(u64, &str)> {
+        let (id, _) = self.review_context?;
+        let d = &self.dictation;
+        if id != d.session_id || d.expires_at_secs? <= epoch_secs()
+            || d.source_text.len() > 16000 || is_secure_event_input_enabled() {
+            return None;
+        }
+        Some((id, &d.source_text))
+    }
+
+    pub fn confirm_review(&mut self, id: u64, topic: Topic, intended: &str) -> Result<String, &'static str> {
+        let d = &self.dictation;
+        let valid = may_save(
+            self.review_context.is_some_and(|(sid, _)| sid == id),
+            d.session_id == id,
+            d.expires_at_secs.is_some_and(|t| epoch_secs() < t) && !is_secure_event_input_enabled(),
+            !intended.trim().is_empty(),
+        );
+        let Some((_, context)) = self.review_context.filter(|_| valid) else {
+            return Err("Review unavailable. Check the text or review a fresh dictation.");
+        };
+        let review = Review::compare(TelemetryStore::utc_day_now(), context, topic, &d.source_text, intended)
+            .ok_or("Enter 1–512 intended words. Each text must fit within 16 KB.")?;
+        let result = crate::reviews::report(Some(review), false).map_err(|_| "Could not save local review.")?;
+        self.review_context = None;
+        Ok(result)
     }
 
     // MARK: - Touch Bar Bridge
@@ -1849,6 +1899,9 @@ impl EventTapSink for SpritzEngine {
             FnAction::Start => {
                 self.record_metric(TelemetryMetric::FnHold, None);
                 self.collapse_browser();
+                self.review_context = None;
+                self.released_at = None;
+                self.native_capture.cancel();
                 self.dictation.prepare_native(false);
                 if let Some(pid) = self.focus_cache.focused_pid {
                     let fg = self.focus_cache.bridge_focus_generation;
@@ -1869,6 +1922,7 @@ impl EventTapSink for SpritzEngine {
             }
             FnAction::Finish => {
                 let alive = Arc::clone(&self.alive);
+                self.released_at = Some(monotonic_uptime_secs());
                 self.native_capture.finish(move |ev| {
                     if !alive.load(Ordering::SeqCst) {
                         return;

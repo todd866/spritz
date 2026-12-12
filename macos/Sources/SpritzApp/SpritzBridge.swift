@@ -390,10 +390,16 @@ final class SpritzBridge: ObservableObject {
                 spritz_on_app_activated(engine, front.processIdentifier, $0)
             }
         }
-        let chatRunning = NSWorkspace.shared.runningApplications.contains {
+        refreshChatGPT(engine)
+    }
+
+    private func refreshChatGPT(_ engine: OpaquePointer) {
+        let app = NSWorkspace.shared.runningApplications.first {
             TouchBarConstants.chatGPTBundleIDs.contains($0.bundleIdentifier ?? "")
         }
-        spritz_set_chatgpt_running(engine, chatRunning)
+        let version = app?.bundleURL.flatMap { Bundle(url: $0) }?
+            .object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        spritz_set_chatgpt_running(engine, app != nil, UInt64(version ?? "") ?? 0)
     }
 
     private func installObservers() {
@@ -434,10 +440,7 @@ final class SpritzBridge: ObservableObject {
                     guard let bid = app?.bundleIdentifier, TouchBarConstants.chatGPTBundleIDs.contains(bid) else { return }
                     MainActor.assumeIsolated {
                         guard let self, let engine = self.engine else { return }
-                        let running = NSWorkspace.shared.runningApplications.contains {
-                            TouchBarConstants.chatGPTBundleIDs.contains($0.bundleIdentifier ?? "")
-                        }
-                        spritz_set_chatgpt_running(engine, running)
+                        self.refreshChatGPT(engine)
                     }
                 }
             )
@@ -543,5 +546,35 @@ final class SpritzBridge: ObservableObject {
             userInfo: obj,
             deliverImmediately: true
         )
+    }
+}
+
+struct ReviewSource: Decodable {
+    let session: UInt64
+    let text: String
+}
+
+extension SpritzBridge {
+    private func reviewString(_ pointer: UnsafeMutablePointer<CChar>?) -> String {
+        guard let pointer else { return "" }
+        defer { spritz_free_cstr(pointer) }
+        return String(cString: pointer)
+    }
+
+    func reviewSource() -> ReviewSource? {
+        guard let engine, let pointer = spritz_review_source(engine) else { return nil }
+        let data = Data(reviewString(pointer).utf8)
+        return try? JSONDecoder().decode(ReviewSource.self, from: data)
+    }
+
+    func confirmReview(_ session: UInt64, topic: String, intended: String) -> [String:String] {
+        guard let engine, !intended.utf8.contains(0) else { return ["error":"Invalid input."] }
+        let response = reviewString(spritz_confirm_review(engine, session, topic, intended))
+        return (try? JSONDecoder().decode([String:String].self, from: Data(response.utf8)))
+            ?? ["error":"Unable to read the result."]
+    }
+
+    func reviewHistory(erase: Bool = false) -> String {
+        reviewString(spritz_review_history(erase))
     }
 }

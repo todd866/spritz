@@ -37,7 +37,7 @@ void spritz_poll_permissions(SpritzEngine *engine);
 void spritz_on_app_activated(SpritzEngine *engine, int32_t pid, const char *bundle_id);
 void spritz_on_space_changed(SpritzEngine *engine);
 void spritz_on_sleep_or_resign(SpritzEngine *engine);
-void spritz_set_chatgpt_running(SpritzEngine *engine, bool running);
+void spritz_set_chatgpt_running(SpritzEngine *engine, bool running, uint64_t build);
 void spritz_set_login_status(SpritzEngine *engine, int32_t status);
 void spritz_set_ui_suspended(SpritzEngine *engine, bool suspended);
 
@@ -82,6 +82,9 @@ void spritz_handle_touchbar_request(
     const char *login_error
 );
 
+char *spritz_review_source(const SpritzEngine *engine);
+char *spritz_confirm_review(SpritzEngine *engine, uint64_t session, const char *topic, const char *intended);
+char *spritz_review_history(bool erase);
 void spritz_flush_telemetry(SpritzEngine *engine);
 char *spritz_telemetry_report(const SpritzEngine *engine);
 

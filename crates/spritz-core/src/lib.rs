@@ -10,3 +10,4 @@ pub mod search;
 pub mod slots;
 pub mod telemetry;
 pub mod touchbar;
+pub mod feedback;

@@ -6,6 +6,7 @@ import Foundation
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let bridge: SpritzBridge
     private let openSettings: () -> Void
+    private var reviewWindow: DictationReviewWindow?
     private var statusItem: NSStatusItem?
 
     private weak var statusLineItem: NSMenuItem?
@@ -130,6 +131,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(login)
         loginItem = login
 
+        let review = NSMenuItem(title: "Review Last Dictation…", action: #selector(reviewLast), keyEquivalent: "")
+        review.target = self
+        menu.addItem(review)
+
         let tel = NSMenuItem(title: "Copy local telemetry", action: #selector(copyTelemetry), keyEquivalent: "")
         tel.target = self
         menu.addItem(tel)
@@ -207,6 +212,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if let id = sender.representedObject as? String { bridge.setSkinTone(id) }
     }
     @objc private func toggleLaunchAtLogin() { bridge.setLaunchAtLogin(!bridge.snapshot.launchAtLogin) }
+    @objc private func reviewLast() {
+        if let reviewWindow, reviewWindow.isVisible {
+            reviewWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+        let window = DictationReviewWindow(bridge: bridge)
+        reviewWindow = window
+        window.center()
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
     @objc private func copyTelemetry() { bridge.copyToPasteboard(bridge.telemetryReport()) }
     @objc private func openConfig() {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: bridge.snapshot.configPath)])

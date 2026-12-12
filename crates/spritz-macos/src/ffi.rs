@@ -248,9 +248,9 @@ pub extern "C" fn spritz_on_sleep_or_resign(engine: *mut SpritzEngine) {
 }
 
 #[no_mangle]
-pub extern "C" fn spritz_set_chatgpt_running(engine: *mut SpritzEngine, running: bool) {
+pub extern "C" fn spritz_set_chatgpt_running(engine: *mut SpritzEngine, running: bool, build: u64) {
     if let Some(eng) = unsafe { engine.as_mut() } {
-        eng.set_chatgpt_running(running);
+        eng.set_chatgpt_running(running, build);
     }
 }
 
@@ -510,4 +510,38 @@ pub extern "C" fn spritz_telemetry_report(engine: *const SpritzEngine) -> *mut c
     } else {
         into_c_string(String::new())
     }
+}
+
+#[no_mangle]
+pub extern "C" fn spritz_review_source(engine: *const SpritzEngine) -> *mut c_char {
+    let Some((session, text)) = (unsafe { engine.as_ref() }).and_then(SpritzEngine::review_source) else {
+        return std::ptr::null_mut();
+    };
+    into_c_string(serde_json::json!({"session": session, "text": text}).to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn spritz_confirm_review(
+    engine: *mut SpritzEngine,
+    session: u64,
+    topic: *const c_char,
+    intended: *const c_char,
+) -> *mut c_char {
+    let result = (|| {
+        let eng = unsafe { engine.as_mut() }.ok_or("No active session.")?;
+        let topic = serde_json::from_value(serde_json::Value::String(
+            cstr_to_string(topic).unwrap_or_default(),
+        )).map_err(|_| "Unknown topic.")?;
+        eng.confirm_review(session, topic, &cstr_to_string(intended).unwrap_or_default())
+    })();
+    into_c_string(match result {
+        Ok(history) => serde_json::json!({"history": history}),
+        Err(error) => serde_json::json!({"error": error}),
+    }.to_string())
+}
+
+#[no_mangle]
+pub extern "C" fn spritz_review_history(erase: bool) -> *mut c_char {
+    into_c_string(crate::reviews::report(None, erase)
+        .unwrap_or_else(|_| "Could not access local reviews.".into()))
 }

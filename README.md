@@ -180,3 +180,13 @@ python3 scripts/check_dictation.py --hours 24
 ```
 
 The command reads bundle metadata, the Fn keybinding and local startup events since the later of the requested cutoff or the bundle modification time. It does not initiate recording, request permissions, read the clipboard, launch ChatGPT, save transcripts or send a network request. The output contains aggregate counts only. Missing observations or a changed log format are inconclusive. A completion event measures the renderer’s lifecycle. Confirm insertion separately in a disposable text field. The median measures the interval between release and completion, excluding speech time.
+
+### Reviewing a dictation on Mac
+
+Choose **Review Last Dictation…** from the menu bar within two minutes of a stable insertion. Check the original, edit **What I meant** and choose a topic. **Confirm exact** records a good sample. **Save comparison** records a correction. Neither changes the destination document. A new hold replaces the previous opportunity. Unreadable fields, secure input, changed focus during capture, expired sessions and manual whole-field analysis do not provide review samples.
+
+The comparison uses the text Spritz saw inserted. This may include changes made by the destination app. The reference is what you explicitly confirm, never a guess based on subsequent typing. Comparisons use case-insensitive Unicode word boundaries and count substitutions, missing words and extra words against the reference. Exact matching also checks formatting. Both inputs are limited to 512 words and 16,000 UTF-8 bytes. The delay includes polling and settling time after Fn release.
+
+Only confirmed metadata is written to `~/Library/Application Support/Spritz/dictation-reviews.json` with owner-only permissions. It includes UTC day, available ChatGPT build, broad app category, field state, topic, observed delay, reference word count, edit counts and exact-match flag. No words, audio, surrounding text, window titles or bundle identifiers are stored there. The comparison does not call a network service or modify the existing optional Antigravity text review setting.
+
+History groups the selected samples by build and topic. Include some correct samples for comparison. A history of just problem cases cannot estimate general accuracy. History is limited to the latest 100 entries and pruned to 30 UTC days on read or save. Use **Clear history…** to delete it. Run `lean +leanprover/lean4:v4.36.0 --run proofs/Feedback.lean | diff - proofs/feedback.txt` to check the save decision vectors against the Lean proof. Rust tests replay all 16 combinations.

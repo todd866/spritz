@@ -58,6 +58,10 @@ impl Default for NativeDictationCapture {
 }
 
 impl NativeDictationCapture {
+    pub fn current(&self, generation: u64) -> bool {
+        self.generation.load(Ordering::SeqCst) == generation
+    }
+
     pub fn cancel(&self) -> u64 {
         let next = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let mut st = self.state.lock().unwrap();
