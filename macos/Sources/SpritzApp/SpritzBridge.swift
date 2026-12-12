@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import CSpritzFFI
 import Foundation
@@ -92,6 +93,8 @@ struct SpritzSnapshot: Codable, Equatable {
     let needsLogoutForGlobe: Bool
     let refinementProvider: String
     let voiceMode: String
+    let shadowId: UInt64?
+    let shadowHeld: Bool
     let chatgptRunning: Bool
     let chatgptFnHookActive: Bool
     let chatgptHookLabel: String?
@@ -148,6 +151,53 @@ enum LaunchAtLogin {
 @MainActor
 final class SpritzBridge: ObservableObject {
     @Published var snapshot: SpritzSnapshot
+    @Published private(set) var comparisonStatus = "Off · this session"
+    @Published private(set) var comparisonEnabled = false
+    @Published private(set) var comparisonPending = false
+    @Published private(set) var comparisonNeedsModel = false
+    private var comparison: AnyObject?
+
+    @available(macOS 27, *)
+    func installComparisonModel() async {
+        guard comparisonNeedsModel, !comparisonPending else { return }
+        comparisonPending = true
+        comparisonStatus = "Installing…"
+        defer { comparisonPending = false }
+        do {
+            let ready = try await AppleComparison.installAustralianEnglish()
+            comparisonNeedsModel = !ready
+            comparisonStatus = ready ? "Ready · off" : "en-AU unavailable"
+        } catch {
+            comparisonStatus = "Install failed"
+        }
+    }
+
+    @available(macOS 27, *)
+    func toggleComparison() async {
+        guard !comparisonPending else { return }
+        if comparisonEnabled {
+            (comparison as? AppleComparison)?.cancel()
+            comparison = nil
+            comparisonStatus = "Off · this session"
+            comparisonEnabled = false
+            return
+        }
+        comparisonPending = true
+        defer { comparisonPending = false }
+        guard let locale = await AppleComparison.installedEnglish() else {
+            comparisonStatus = "Model missing"
+            comparisonNeedsModel = true
+            return
+        }
+        comparisonNeedsModel = false
+        guard await AVCaptureDevice.requestAccess(for: .audio), engine != nil else {
+            comparisonStatus = "Microphone unavailable"
+            return
+        }
+        comparison = AppleComparison(locale:locale)
+        comparisonStatus = "On · " + locale.identifier
+        comparisonEnabled = true
+    }
 
     private var engine: OpaquePointer?
     private let instanceID = UUID().uuidString
@@ -231,6 +281,7 @@ final class SpritzBridge: ObservableObject {
     }
 
     func shutdown() {
+        if #available(macOS 27, *) { (comparison as? AppleComparison)?.cancel() }
         heartbeatTimer?.invalidate(); heartbeatTimer = nil
         permissionTimer?.invalidate(); permissionTimer = nil
         if let dncObserver {
@@ -260,6 +311,12 @@ final class SpritzBridge: ObservableObject {
         guard let engine else { return }
         if let next = Self.decodeSnapshot(ptr: spritz_snapshot_json(engine)) {
             let permsChanged = next.allPermissionsGranted != snapshot.allPermissionsGranted
+            if #available(macOS 27, *), let local = comparison as? AppleComparison {
+                local.update(id: next.shadowId, held: next.shadowHeld) { [weak self] id, text in
+                    guard let engine = self?.engine else { return }
+                    text.withCString { spritz_apple_comparison(engine,id,$0) }
+                }
+            }
             snapshot = next
             onStateUpdated?(next)
             if permsChanged {

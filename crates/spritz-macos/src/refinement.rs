@@ -157,17 +157,18 @@ fn run_poll_loop<F>(
 ) where
     F: Fn(NativeCaptureEvent) + Send + Sync + 'static,
 {
-    let mut previous: Option<String> = None;
-    let mut stable = 0u32;
+    let mut stability = spritz_core::nearby::Stability::default();
+    let started = Instant::now();
     let mut transient_errors = 0u32;
     let mut mismatch_streak = 0u32;
 
-    for _ in 0..120 {
-        std::thread::sleep(Duration::from_millis(250));
+    while started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(stability.interval_ms(started.elapsed().as_millis())));
         if gen_arc.load(Ordering::SeqCst) != gen_id {
             return;
         }
         let Some((val, loc, len)) = read_field_value_and_selection(&baseline.element, 0.25) else {
+            stability.observe(None);
             transient_errors += 1;
             if transient_errors >= 3 {
                 dispatch_main(move || cb(NativeCaptureEvent::DiffMismatch(gen_id)));
@@ -178,6 +179,7 @@ fn run_poll_loop<F>(
         transient_errors = 0;
 
         if val == baseline.before {
+            stability.observe(None);
             mismatch_streak = 0;
             continue;
         }
@@ -190,6 +192,7 @@ fn run_poll_loop<F>(
             loc,
             len,
         ) else {
+            stability.observe(None);
             mismatch_streak += 1;
             if mismatch_streak >= 3 {
                 dispatch_main(move || cb(NativeCaptureEvent::DiffMismatch(gen_id)));
@@ -199,14 +202,7 @@ fn run_poll_loop<F>(
         };
         mismatch_streak = 0;
 
-        if previous.as_deref() == Some(text.as_str()) {
-            stable += 1;
-        } else {
-            stable = 0;
-            previous = Some(text.clone());
-        }
-
-        if stable >= 2 {
+        if stability.observe(Some(&text)) {
             // Save read-only boundaries at observation time, before any fast manual edit.
             // The later AX check for replacing text is intentionally independent.
             let anchor = (val.len() <= 256_000).then(||

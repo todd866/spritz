@@ -169,6 +169,8 @@ pub struct SnapshotDto {
     pub needs_logout_for_globe: bool,
     pub refinement_provider: RefinementProvider,
     pub voice_mode: VoiceMode,
+    pub shadow_id: Option<u64>,
+    pub shadow_held: bool,
     pub chatgpt_running: bool,
     pub chatgpt_fn_hook_active: bool,
     pub chatgpt_hook_label: String,
@@ -232,6 +234,7 @@ pub struct SpritzEngine {
     receipt_capture_timer: Option<MainTimer>,
     native_capture: NativeDictationCapture,
     chatgpt_build: Option<u64>,
+    pub(crate) trial: spritz_core::nearby::Trial,
     released_at: Option<f64>,
     review_context: Option<(u64, Context)>,
     review_anchor: Option<DictationReceipt>,
@@ -314,6 +317,7 @@ impl SpritzEngine {
             receipt_capture_timer: None,
             native_capture: NativeDictationCapture::default(),
             chatgpt_build: None,
+            trial: Default::default(),
             released_at: None,
             review_context: None,
             review_anchor: None,
@@ -395,6 +399,7 @@ impl SpritzEngine {
             self.active = self.event_tap.is_some();
         } else {
             self.event_tap = None;
+            self.trial = Default::default();
             self.active = false;
         }
         self.publish_touchbar(false);
@@ -1066,7 +1071,13 @@ impl SpritzEngine {
                     eng.notify_ui();
                     return;
                 };
-                if !receipt.matches(&val, loc, len) {
+                if !eng.active || eng.focus_cache.is_secure || is_secure_event_input_enabled()
+                    || eng.focus_cache.focused_pid != Some(pid)
+                    || eng.focus_cache.bridge_focus_generation != eng.dictation.target_focus_generation
+                    || eng.config.exclude_bundle_ids.contains(&eng.focus_cache.front_bundle)
+                    || !receipt.matches(&val, loc, len)
+                    || !verify_focused_element_fast(pid, &el)
+                {
                     eng.dictation.copy_only = true;
                     eng.dictation.status = "Text changed · copy to use".to_string();
                     eng.notify_ui();
@@ -1099,6 +1110,7 @@ impl SpritzEngine {
     }
 
     fn clear_dictation(&mut self) {
+        self.trial = Default::default();
         if self.dictation.busy {
             self.record_metric(TelemetryMetric::RefinementCancel, None);
         }
@@ -1232,30 +1244,28 @@ impl SpritzEngine {
     }
 
     fn handle_native_capture_event(&mut self, ev: NativeCaptureEvent) {
-        match ev {
-            NativeCaptureEvent::BaselineFailed(_) => {
-                self.record_metric(TelemetryMetric::NativeBaselineFailed, None);
-            }
-            NativeCaptureEvent::DiffMismatch(_) => {
-                self.record_metric(TelemetryMetric::NativeDiffMismatch, None);
-            }
-            NativeCaptureEvent::Timeout(_) => {
-                self.record_metric(TelemetryMetric::NativeCaptureTimeout, None);
-            }
-            NativeCaptureEvent::Captured {
-                gen_id,
-                text,
-                baseline,
-                anchor,
-            } => {
-                // The AX worker may already have queued a result before cancellation.
-                if !self.native_capture.current(gen_id) { return; }
-                self.native_capture.cancel();
-                let context = self.released_at.take().filter(|_| {
-                    baseline.focus_generation == self.focus_cache.bridge_focus_generation
-                        && self.focus_cache.focused_pid == Some(baseline.pid)
-                        && !self.focus_cache.is_secure && !is_secure_event_input_enabled()
-                }).map(|at| Context {
+        let generation = match &ev {
+            NativeCaptureEvent::BaselineFailed(id) | NativeCaptureEvent::DiffMismatch(id)
+            | NativeCaptureEvent::Timeout(id) | NativeCaptureEvent::Captured { gen_id: id, .. } => *id,
+        };
+        if !self.native_capture.current(generation) { return; }
+        self.native_capture.cancel();
+        let metric = match ev {
+            NativeCaptureEvent::BaselineFailed(_) => TelemetryMetric::NativeBaselineFailed,
+            NativeCaptureEvent::DiffMismatch(_) => TelemetryMetric::NativeDiffMismatch,
+            NativeCaptureEvent::Timeout(_) => TelemetryMetric::NativeCaptureTimeout,
+            NativeCaptureEvent::Captured { text, baseline, anchor, .. } => {
+                let safe = self.active && !self.focus_cache.is_secure && !is_secure_event_input_enabled()
+                    && !self.config.exclude_bundle_ids.contains(&self.focus_cache.front_bundle);
+                let current = baseline.focus_generation == self.focus_cache.bridge_focus_generation
+                    && self.focus_cache.focused_pid == Some(baseline.pid)
+                    && verify_focused_element_fast(baseline.pid, &baseline.element);
+                if !safe || !current {
+                    self.trial = Default::default();
+                    self.notify_ui();
+                    return;
+                }
+                let context = self.released_at.take().map(|at| Context {
                     chatgpt_build: self.chatgpt_build,
                     surface: Surface::from_bundle(&self.focus_cache.front_bundle),
                     existing_text: !baseline.before.is_empty(),
@@ -1273,8 +1283,23 @@ impl SpritzEngine {
                 );
                 self.review_anchor = context.and(anchor);
                 self.review_context = context.map(|c| (self.dictation.session_id, c));
+                let supported = self.focus_cache.have_field_info && self.focus_cache.is_editable
+                    && self.focus_cache.element.as_ref() == self.dictation_element.as_ref();
+                let timely = context.is_some_and(|c| c.observed_ms <= 4000);
+                let proposed = self.review_anchor.as_ref().filter(|_| supported && timely)
+                    .and_then(|a| a.nearby_suggestion(&self.config.context_aliases));
+                if spritz_core::nearby::recommend(safe, current, supported, proposed.is_some(), timely) {
+                    if let Some(text) = proposed {
+                        self.dictation.offer_context(text);
+                    }
+                }
+                self.notify_ui();
+                return;
             }
-        }
+        };
+        self.trial = Default::default();
+        self.record_metric(metric, None);
+        self.notify_ui();
     }
 
     pub fn prepare_review(&mut self) -> bool {
@@ -1289,6 +1314,8 @@ impl SpritzEngine {
         let mut draft = crate::reviews::Draft {
             session: id, text: d.source_text.clone(), context, until,
             candidate: None, pending: None,
+            nearby: d.source_choices.get(1).cloned(),
+            apple: self.trial.result.clone(),
         };
         if let (Some(pid), Some(el), Some(receipt)) =
             (d.target_pid, self.dictation_element.as_ref(), self.review_anchor.as_ref()) {
@@ -1313,8 +1340,20 @@ impl SpritzEngine {
         let Some(draft) = self.draft.as_ref().filter(|_| valid) else {
             return Err("Review unavailable. Check the text or review a fresh dictation.");
         };
-        let review = Review::compare(TelemetryStore::utc_day_now(), draft.context, topic, &draft.text, intended)
+        let compare = |text: &str| Review::compare(TelemetryStore::utc_day_now(), draft.context, topic, text, intended);
+        let mut review = compare(&draft.text)
             .ok_or("Enter 1–512 intended words. Each text must fit within 16 KB.")?;
+        if let Some(r) = draft.nearby.as_deref().and_then(compare) {
+            review.nearby_edits = Some(r.edits.total());
+            review.nearby_exact = Some(r.exact);
+        }
+        if let Some((text, ms)) = &draft.apple {
+            if let Some(r) = compare(text) {
+                review.apple_edits = Some(r.edits.total());
+                review.apple_exact = Some(r.exact);
+                review.apple_ms = Some(*ms);
+            }
+        }
         let result = crate::reviews::report(Some(review), false).map_err(|_| "Could not save local review.")?;
         self.draft = None;
         self.review_anchor = None;
@@ -1571,6 +1610,11 @@ impl SpritzEngine {
             match input {
                 KeyInput::Char(_) | KeyInput::Backspace => {
                     self.native_capture.cancel();
+                    // Once captured, keep the paired result for an in-place correction.
+                    if self.trial.id.is_some() && self.review_context.is_none() {
+                        self.trial = Default::default();
+                        self.notify_ui();
+                    }
                     if let Some(pid) = self.focus_cache.focused_pid {
                         self.recent_typing.record(pid, monotonic_uptime_secs());
                     }
@@ -1769,6 +1813,8 @@ impl SpritzEngine {
             needs_logout_for_globe: self.needs_logout_for_globe,
             refinement_provider: self.config.refinement_provider,
             voice_mode: self.config.voice_mode,
+            shadow_id: self.trial.id.filter(|_| self.active && !sec_enabled && !self.focus_cache.is_secure),
+            shadow_held: self.trial.released.is_none() && self.trial.id.is_some(),
             chatgpt_running,
             chatgpt_fn_hook_active,
             chatgpt_hook_label: hook_label.into(),
@@ -1884,6 +1930,7 @@ impl SpritzEngine {
             needs_logout_for_globe: false,
             refinement_provider: self.config.refinement_provider,
             voice_mode: self.config.voice_mode,
+            shadow_id: None, shadow_held: false,
             chatgpt_running: true,
             chatgpt_fn_hook_active: true,
             chatgpt_hook_label: "ChatGPT Dictate".into(),
@@ -1937,7 +1984,20 @@ impl EventTapSink for SpritzEngine {
                 self.review_context = None;
                 self.released_at = None;
                 self.native_capture.cancel();
+                self.agy_runner.cancel();
+                self.dictation_element = None;
+                self.receipt_capture_timer = None;
+                self.dictation_expiry_timer = None;
                 self.dictation.prepare_native(false);
+                let field = &self.focus_cache;
+                if field.is_secure || is_secure_event_input_enabled()
+                    || self.config.exclude_bundle_ids.contains(&field.front_bundle) {
+                    self.trial = Default::default();
+                    self.notify_ui();
+                    return;
+                }
+                self.trial.start(self.dictation.session_id,
+                    self.chatgpt_watch.is_running() && field.have_field_info && field.is_editable && field.focused_pid.is_some());
                 if let Some(pid) = self.focus_cache.focused_pid {
                     let fg = self.focus_cache.bridge_focus_generation;
                     let alive = Arc::clone(&self.alive);
@@ -1958,6 +2018,8 @@ impl EventTapSink for SpritzEngine {
             FnAction::Finish => {
                 let alive = Arc::clone(&self.alive);
                 self.released_at = Some(monotonic_uptime_secs());
+                self.trial.release(monotonic_uptime_secs());
+                self.notify_ui();
                 self.native_capture.finish(move |ev| {
                     if !alive.load(Ordering::SeqCst) {
                         return;
@@ -1971,6 +2033,8 @@ impl EventTapSink for SpritzEngine {
                 });
             }
             FnAction::Cancel => {
+                self.trial = Default::default();
+                self.notify_ui();
                 self.record_metric(TelemetryMetric::FnCancelled, None);
                 self.native_capture.cancel();
             }
@@ -1999,6 +2063,8 @@ impl EventTapSink for SpritzEngine {
     fn on_tap_lost(&mut self) {
         self.collapse_browser();
         self.native_capture.cancel();
+        self.trial = Default::default();
+        self.notify_ui();
         self.record_metric(TelemetryMetric::TapLost, None);
         self.poll_permissions();
     }

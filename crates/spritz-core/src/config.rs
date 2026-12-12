@@ -17,6 +17,7 @@ pub struct SpritzConfig {
     pub use_frequency_boost: bool,
     pub voice_mode: VoiceMode,
     pub refinement_provider: RefinementProvider,
+    pub context_aliases: HashMap<String, String>,
     pub exclude_bundle_ids: Vec<String>,
     pub prior_fn_usage_type: Option<i32>,
 }
@@ -32,6 +33,7 @@ impl Default for SpritzConfig {
             use_frequency_boost: true,
             voice_mode: VoiceMode::ChatGptPassthrough,
             refinement_provider: RefinementProvider::Antigravity,
+            context_aliases: HashMap::new(),
             exclude_bundle_ids: Vec::new(),
             prior_fn_usage_type: None,
         }

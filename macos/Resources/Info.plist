@@ -33,6 +33,6 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Ian Todd</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Reserved for future on-device dictation capture. Audio is not saved.</string>
+	<string>Compare Fn dictation with Apple speech recognition on this Mac. Spritz does not save the audio.</string>
 </dict>
 </plist>

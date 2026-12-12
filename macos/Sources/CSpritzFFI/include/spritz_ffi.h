@@ -82,6 +82,7 @@ void spritz_handle_touchbar_request(
     const char *login_error
 );
 
+void spritz_apple_comparison(SpritzEngine *engine, uint64_t id, const char *text);
 bool spritz_prepare_review(SpritzEngine *engine);
 bool spritz_review_pending(SpritzEngine *engine);
 bool spritz_review_valid(const SpritzEngine *engine, uint64_t session);

@@ -29,6 +29,8 @@ let package = Package(
             linkerSettings: [
                 .unsafeFlags(["-L\(rustLibDir)", "-lspritz_macos"]),
                 .linkedFramework("AppKit"),
+                .linkedFramework("Speech"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("CoreFoundation"),

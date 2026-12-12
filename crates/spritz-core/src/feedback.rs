@@ -67,9 +67,25 @@ pub struct Review {
     pub intended_words: usize,
     pub edits: Edits,
     pub exact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nearby_edits: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nearby_exact: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_edits: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_exact: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_ms: Option<u64>,
 }
 
 impl Review {
+    pub fn compare_alternative(&self, edits: usize, exact: Option<bool>) -> std::cmp::Ordering {
+        edits
+            .cmp(&self.edits.total())
+            .then_with(|| self.exact.cmp(&exact.unwrap_or(self.exact)))
+    }
+
     // Align observed words to the user's reference. Prefer substitutions on ties.
     pub fn compare(
         day: i64,
@@ -127,6 +143,11 @@ impl Review {
             intended_words: reference.len(),
             edits: row[actual.len()],
             exact: observed == intended,
+            nearby_edits: None,
+            nearby_exact: None,
+            apple_edits: None,
+            apple_exact: None,
+            apple_ms: None,
         })
     }
 }
@@ -134,6 +155,20 @@ impl Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_breaks_word_ties_only_when_known() {
+        let row = Review::compare(1, CTX, Topic::Technical, "swiftui", "SwiftUI").unwrap();
+        assert_eq!(
+            row.compare_alternative(0, Some(true)),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(row.compare_alternative(0, None), std::cmp::Ordering::Equal);
+        assert_eq!(
+            row.compare_alternative(1, Some(false)),
+            std::cmp::Ordering::Greater
+        );
+    }
+
     const CTX: Context = Context {
         surface: Surface::Other,
         existing_text: true,

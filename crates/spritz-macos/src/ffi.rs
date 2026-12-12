@@ -139,15 +139,16 @@ pub extern "C" fn spritz_preview_snapshot_json(
             has_strip_content: true,
             strip_height: spritz_core::dictation::EXPANDED_STRIP_HEIGHT,
             choices: vec![
-                "Patient reports mild shortness of breath after climbing stairs, no chest pain.".to_string(),
-                "Patient reports mild dyspnoea on exertion, with no chest pain.".to_string(),
+                "Open swift ui and check the dictation results.".to_string(),
+                "Open SwiftUI and check the dictation results.".to_string(),
+                "Open SwiftUI and review the dictation results.".to_string(),
             ],
-            labels: vec!["GPT".to_string(), "Reviewed".to_string()],
+            labels: vec!["GPT".to_string(), "Nearby".to_string(), "Reviewed".to_string()],
             selected: 1,
             text_preview_active: true,
             busy: false,
             status: String::new(),
-            review_notes: "Australian English spelling applied (dyspnoea).".to_string(),
+            review_notes: "Changed check to review.".to_string(),
             copy_only: false,
         }
     } else {
@@ -187,6 +188,7 @@ pub extern "C" fn spritz_preview_snapshot_json(
         needs_logout_for_globe: false,
         refinement_provider: cfg.refinement_provider,
         voice_mode: cfg.voice_mode,
+        shadow_id: None, shadow_held: false,
         chatgpt_running: true,
         chatgpt_fn_hook_active: true,
         chatgpt_hook_label: "ChatGPT Dictate".into(),
@@ -564,4 +566,14 @@ pub extern "C" fn spritz_confirm_review(
 pub extern "C" fn spritz_review_history(erase: bool) -> *mut c_char {
     into_c_string(crate::reviews::report(None, erase)
         .unwrap_or_else(|_| "Could not access local reviews.".into()))
+}
+
+
+#[no_mangle]
+pub extern "C" fn spritz_apple_comparison(engine:*mut SpritzEngine, id:u64, text:*const c_char) {
+    if let Some(eng) = unsafe { engine.as_mut() } {
+        if let Some(result) = cstr_to_string(text) {
+            eng.trial.accept(id, &result, crate::cf::monotonic_uptime_secs());
+        }
+    }
 }

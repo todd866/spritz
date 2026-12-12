@@ -76,6 +76,34 @@ fn format_reviews(rows: &[Review], day: i64) -> String {
             "\n{label} · {topic} · {count} reviewed · edits {changes} · words {words}"
         ));
     }
+    for (label, nearby) in [("Nearby", true), ("Apple", false)] {
+        let mut counts = [0usize; 3];
+        for r in rows {
+            if let Some(other) = if nearby {
+                r.nearby_edits
+            } else {
+                r.apple_edits
+            } {
+                let exact = if nearby {
+                    r.nearby_exact
+                } else {
+                    r.apple_exact
+                };
+                let i = match r.compare_alternative(other, exact) {
+                    std::cmp::Ordering::Less => 0,
+                    std::cmp::Ordering::Equal => 1,
+                    std::cmp::Ordering::Greater => 2,
+                };
+                counts[i] += 1;
+            }
+        }
+        if counts.iter().sum::<usize>() > 0 {
+            summary.push_str(&format!(
+                "\n{label} vs inserted · {} better · {} tied · {} worse",
+                counts[0], counts[1], counts[2]
+            ));
+        }
+    }
     let mut lines = vec![summary];
     for r in rows.iter().rev() {
         let e = r.edits;
@@ -106,6 +134,13 @@ fn format_reviews(rows: &[Review], day: i64) -> String {
             .chatgpt_build
             .map(|v| format!("ChatGPT build {v}"))
             .unwrap_or_else(|| "Unknown build".to_owned());
+        let mut result = result;
+        if let Some(n) = r.nearby_edits {
+            result.push_str(&format!(" · Nearby edits {n}"));
+        }
+        if let (Some(n), Some(ms)) = (r.apple_edits, r.apple_ms) {
+            result.push_str(&format!(" · Apple {ms} ms, edits {n}"));
+        }
         lines.push(format!(
             "{age} · {build} · {} ms\n{:?} · {:?} · {} · intended words {}\n{}",
             c.observed_ms, r.topic, c.surface, field, r.intended_words, result
@@ -128,8 +163,8 @@ mod tests {
             observed_ms: 1020,
             chatgpt_build: Some(123),
         };
-        let first = Review::compare(5, ctx, Topic::Names, "sprint", "Spritz").unwrap();
-        let second = Review::compare(5, ctx, Topic::Names, "correct", "correct").unwrap();
+        let mut first = Review::compare(5, ctx, Topic::Names, "sprint", "Spritz").unwrap();
+        let mut second = Review::compare(5, ctx, Topic::Names, "correct", "correct").unwrap();
         let other = Review::compare(
             5,
             Context {
@@ -141,7 +176,13 @@ mod tests {
             "a",
         )
         .unwrap();
+        first.nearby_edits = Some(0);
+        second.apple_edits = Some(1);
+        second.apple_ms = Some(350);
         let text = format_reviews(&[first, second, other], 5);
+        assert!(text.contains("Nearby vs inserted · 1 better · 0 tied · 0 worse"));
+        assert!(text.contains("Apple vs inserted · 0 better · 0 tied · 1 worse"));
+        assert!(text.contains("Apple 350 ms"));
         assert!(text.contains("Build 123 · Names · 2 reviewed · edits 1 · words 2"));
         assert!(text.contains("Build 124 · Names · 1 reviewed · edits 1 · words 1"));
         assert!(!text.contains("sprint") && !text.contains("Spritz"));
@@ -185,6 +226,8 @@ pub struct Draft {
     pub context: spritz_core::feedback::Context,
     pub until: f64,
     pub candidate: Option<String>,
+    pub nearby: Option<String>,
+    pub apple: Option<(String, u64)>,
     pub pending: Option<std::sync::mpsc::Receiver<Option<String>>>,
 }
 

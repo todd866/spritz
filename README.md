@@ -198,3 +198,22 @@ Correct a word in place, leave the cursor in the dictated phrase and choose **Re
 Opening the review transfers a read-only draft into the window. It does not transfer permission to replace text. Closing the window, starting another dictation, switching to another application, sleep, or the original two-minute deadline invalidates the draft. There is no background keystroke capture. The field can still contain an initial transcription error before Spritz first observes stable text. In that case use manual review.
 
 Check the candidate and window rules with `lean +leanprover/lean4:v4.36.0 --run proofs/Correction.lean | diff - proofs/correction.txt` and `cargo test --workspace -j 2`.
+
+### Nearby spelling and optional speech comparison
+
+Hold Fn as usual. ChatGPT inserts first. Tap Fn after the text settles to see **Nearby** when a single spelling change is supported by the same field. Check the suggestion and press **Use** to apply it. Switching fields or editing the original can make replacement unavailable.
+
+The Rust matcher uses at most 320 UTF-16 units either side of the inserted span. It can join “swift ui” when SwiftUI is nearby. It skips ambiguous matches and observations more than four seconds after release. A personal mapping also requires its destination spelling to appear nearby. For example, add this table to the end of config.toml, or add the entry to the existing table.
+
+```toml
+[context_aliases]
+sprint = "Spritz"
+```
+
+Use lowercase spoken forms and exact target spellings. The accessibility adapter can read a full field to isolate the insertion and verify replacements. Nearby context stays in memory and is excluded from prompts and history. The separate Antigravity review can process the original dictation when enabled. Choose **Text review → Off** to disable that step.
+
+On macOS 27 or later, **Compare with Apple** is off at launch. Enabling it requires an installed English speech model and microphone access. The separate Australian English download button appears if a model is missing. It does not enable capture. During eligible holds the comparison uses a second microphone stream on device. It starts after hold detection, so it may miss the first word. It stops at release or 60 seconds. Spritz discards late results after five seconds and never inserts Apple output.
+
+Review a sample to score the alternatives available when review opened against the same confirmed wording. Fewer word edits wins, with an exact match breaking ties. Missing results are skipped. History includes per-source edit counts, exact-match flags and Apple completion time when available. Apple timing runs from release to final result. The inserted-text timing also includes field polling and three consecutive matching reads. Compare similar samples, including names, numbers and medical terms, before drawing conclusions about accuracy or speed.
+
+Run `lean +leanprover/lean4:v4.36.0 --run proofs/Context.lean | diff - proofs/context.txt` to regenerate and compare the decision and settling cases replayed by Rust.

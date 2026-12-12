@@ -145,6 +145,24 @@ struct SettingsView: View {
 
             Divider()
 
+            if #available(macOS 27, *) {
+                HStack {
+                    iconBox("waveform")
+                    Text("Compare with Apple")
+                    Spacer()
+                    Text(bridge.comparisonStatus).font(.caption).foregroundStyle(.secondary)
+                    Button(bridge.comparisonEnabled ? "Stop" : "Enable") {
+                        Task { await bridge.toggleComparison() }
+                    }.controlSize(.small).disabled(bridge.comparisonPending)
+                }
+                if bridge.comparisonNeedsModel {
+                    Button("Download Australian English from Apple") {
+                        Task { await bridge.installComparisonModel() }
+                    }.controlSize(.small).disabled(bridge.comparisonPending)
+                }
+                Text("Uses the mic during Fn holds for this session. Apple compares on device. ChatGPT inserts the text.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             // Footer instrument datum + config link
             HStack(spacing: 8) {
                 Text("\(s.totalEmojiInserted) inserted")

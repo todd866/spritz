@@ -232,6 +232,10 @@ impl DictationReceipt {
         String::from_utf16(&units[start..end]).ok()
     }
 
+    pub fn nearby_suggestion(&self, aliases: &std::collections::HashMap<String,String>) -> Option<String> {
+        crate::nearby::suggest(&self.text, &self.prefix_u16, &self.suffix_u16, aliases)
+    }
+
     pub fn matches(&self, value: &str, sel_loc_utf16: usize, sel_len_utf16: usize) -> bool {
         if sel_len_utf16 != 0 {
             return false;
@@ -357,6 +361,15 @@ impl DictationState {
         self.expires_at_secs = Some(now_secs + ALTERNATIVES_TTL_SECS);
     }
 
+    pub fn offer_context(&mut self, text: String) {
+        if self.source_choices.len() != 1 || self.source_text == text { return; }
+        self.source_choices.push(text.clone());
+        self.source_labels.push("Nearby".into());
+        self.choices.insert(1, text);
+        self.labels.insert(1, "Nearby".into());
+        self.selected = 1;
+    }
+
     pub fn apply_refinement_result(&mut self, result: RefinementResult) {
         self.busy = false;
         self.choices = self.source_choices.clone();
@@ -407,6 +420,26 @@ mod tests {
         assert_eq!(receipt.delete_char_count, 5);
         assert!(receipt.matches("Note: 👋 hello world", 14, 0));
         assert!(!receipt.matches("Note: 👋 hello! world", 15, 0));
+    }
+
+    #[test]
+    fn nearby_is_separate_from_inserted_and_reviewed_text() {
+        let text = "open swift ui";
+        let value = format!("👋 {text} SwiftUI");
+        let caret = 3 + text.len();
+        let receipt = DictationReceipt::capture(&value, caret, 0, text).unwrap();
+        let proposed = receipt.nearby_suggestion(&Default::default()).unwrap();
+        assert!(DictationReceipt::capture(&value, caret, 1, text).is_none());
+        let mut st = DictationState::default();
+        st.begin_native(text.into(), Some(100), 1, true, 10.0);
+        st.offer_context(proposed);
+        st.apply_refinement_result(RefinementResult {
+            cleaned: "Open SwiftUI.".into(), clearer: String::new(), notes: None,
+        });
+        assert_eq!(st.choices, [text, "open SwiftUI", "Open SwiftUI."]);
+        assert_eq!(st.current_text, text);
+        assert_eq!(st.selected, 1);
+        assert_eq!(st.applied_index, 0);
     }
 
     #[test]
