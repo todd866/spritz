@@ -86,6 +86,7 @@ struct SpritzMobileApp: App {
                     .tabItem { Label("Emoji", systemImage: "face.smiling") }
                     .tag(AppTab.emoji)
             }
+            .preferredChrome()
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     model.refreshStatus()
@@ -136,6 +137,24 @@ private struct KeyboardTabView: View {
     }
 
     private var statusHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                keyboardStatus.fixedSize()
+                Spacer(minLength: 4)
+                keyboardActions.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                keyboardStatus
+                keyboardActions
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground))
+    }
+
+    private var keyboardStatus: some View {
         HStack(spacing: 8) {
             Circle()
                 .fill(model.keyboardEnabled ? Color.green : Color.orange)
@@ -145,14 +164,20 @@ private struct KeyboardTabView: View {
             Text(model.keyboardEnabled ? "Enabled" : "Off")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Spacer(minLength: 4)
+        }
+    }
+
+    private var keyboardActions: some View {
+        HStack(spacing: 6) {
             Picker("Input", selection: $model.useSystemKeyboard) {
                 Text("Deck").tag(false)
                 Text("System").tag(true)
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
             .frame(width: 126)
             .accessibilityIdentifier("spritz.inputModePicker")
+            ChromeButton(size: 30)
             Button {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(url)
@@ -166,9 +191,6 @@ private struct KeyboardTabView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Keyboard Settings")
         }
-        .padding(.horizontal, 14)
-        .frame(height: 44)
-        .background(Color(.secondarySystemGroupedBackground))
     }
 
     private var testPadArea: some View {
