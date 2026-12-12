@@ -190,3 +190,11 @@ The comparison uses the text Spritz saw inserted. This may include changes made 
 Only confirmed metadata is written to `~/Library/Application Support/Spritz/dictation-reviews.json` with owner-only permissions. It includes UTC day, available ChatGPT build, broad app category, field state, topic, observed delay, reference word count, edit counts and exact-match flag. No words, audio, surrounding text, window titles or bundle identifiers are stored there. The comparison does not call a network service or modify the existing optional Antigravity text review setting.
 
 History groups the selected samples by build and topic. Include some correct samples for comparison. A history of just problem cases cannot estimate general accuracy. History is limited to the latest 100 entries and pruned to 30 UTC days on read or save. Use **Clear history…** to delete it. Run `lean +leanprover/lean4:v4.36.0 --run proofs/Feedback.lean | diff - proofs/feedback.txt` to check the save decision vectors against the Lean proof. Rust tests replay all 16 combinations.
+
+#### Reusing an edit from the original field
+
+Correct a word in place, leave the cursor in the dictated phrase and choose **Review Last Dictation…** before changing apps. When you open review, Spritz makes one bounded accessibility read on a background thread. It suggests a small local change only if the original field and surrounding text still match. Choose **Use original** to reject a suggestion, or edit **What I meant** before confirming. Ordinary continuations and substantial rewrites are excluded by a heuristic. The app cannot tell who made the edit. Check suggestions before saving.
+
+Opening the review transfers a read-only draft into the window. It does not transfer permission to replace text. Closing the window, starting another dictation, switching to another application, sleep, or the original two-minute deadline invalidates the draft. There is no background keystroke capture. The field can still contain an initial transcription error before Spritz first observes stable text. In that case use manual review.
+
+Check the candidate and window rules with `lean +leanprover/lean4:v4.36.0 --run proofs/Correction.lean | diff - proofs/correction.txt` and `cargo test --workspace -j 2`.

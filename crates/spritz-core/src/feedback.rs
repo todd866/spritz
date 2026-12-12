@@ -175,3 +175,163 @@ mod tests {
         assert!(!json.contains("sensitive") && !json.contains("private"));
     }
 }
+
+pub fn retain_review(opened: bool, own_window: bool, fresh: bool) -> bool {
+    opened && own_window && fresh
+}
+
+fn offer_edit(same_field: bool, safe: bool, anchored: bool, local_edit: bool) -> bool {
+    same_field && safe && anchored && local_edit
+}
+
+impl crate::dictation::DictationReceipt {
+    /// Only offer a small edit inside an intact insertion. A continuation,
+    /// a different message in a cleared composer or an active selection is ambiguous.
+    pub fn correction(
+        &self,
+        value: &str,
+        caret: usize,
+        selected: usize,
+        same_field: bool,
+        safe: bool,
+    ) -> Option<String> {
+        let candidate = self.edited_span(value, caret, selected);
+        let local = candidate
+            .as_deref()
+            .is_some_and(|s| local_change(&self.text, s));
+        if offer_edit(same_field, safe, candidate.is_some(), local) {
+            candidate
+        } else {
+            None
+        }
+    }
+}
+
+fn local_change(original: &str, current: &str) -> bool {
+    let a = original.trim();
+    let b = current.trim();
+    if a == b
+        || b.is_empty()
+        || a.is_empty()
+        || b.len() > 16000
+        || b.contains('\0')
+        || a.lines().count() != b.lines().count()
+    {
+        return false;
+    }
+    let words = |s: &str| {
+        s.unicode_words()
+            .take(513)
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+    };
+    let (before, after) = (words(a), words(b));
+    if before.is_empty() || after.is_empty() || before.len().max(after.len()) > 512 {
+        return false;
+    }
+    if after.len() > before.len() && (after.starts_with(&before) || after.ends_with(&before)) {
+        return false;
+    }
+    let front = before
+        .iter()
+        .zip(&after)
+        .take_while(|(l, r)| l == r)
+        .count();
+    let back = before[front..]
+        .iter()
+        .rev()
+        .zip(after[front..].iter().rev())
+        .take_while(|(l, r)| l == r)
+        .count();
+    let shared = front + back;
+    // No unchanged word in a one-word correction. Require a shared spelling anchor.
+    if shared == 0 {
+        return before.len() == 1
+            && after.len() == 1
+            && before[0]
+                .chars()
+                .zip(after[0].chars())
+                .take_while(|(l, r)| l == r)
+                .count()
+                >= 2;
+    }
+    let width = before.len().max(after.len());
+    width - shared <= 4 && 2 * shared >= width
+}
+
+#[cfg(test)]
+mod correction_tests {
+    use super::*;
+    use crate::dictation::DictationReceipt;
+    #[test]
+    fn lean_contract() {
+        let mut got = String::new();
+        for s in [false, true] {
+            for p in [false, true] {
+                for a in [false, true] {
+                    got.push_str(&format!("retain {s} {p} {a} {}\n", retain_review(s, p, a)));
+                    for e in [false, true] {
+                        got.push_str(&format!(
+                            "offer {s} {p} {a} {e} {}\n",
+                            offer_edit(s, p, a, e)
+                        ));
+                    }
+                }
+            }
+        }
+        assert_eq!(got, include_str!("../../../proofs/correction.txt"));
+    }
+    #[test]
+    fn accepts_isolated_utf16_edit_only() {
+        let src = "open sprint now";
+        let r = DictationReceipt::capture("😀open sprint now.", 17, 0, src).unwrap();
+        let current = "😀open Spritz now.";
+        assert_eq!(
+            r.correction(current, 13, 0, true, true).as_deref(),
+            Some("open Spritz now")
+        );
+        for (value, caret, len, focus, safe) in [
+            (current, 1, 0, true, true),
+            (current, 18, 0, true, true),
+            (current, 13, 1, true, true),
+            (current, 13, 0, false, true),
+            (current, 13, 0, true, false),
+            ("😀open Spritz now!", 13, 0, true, true),
+            ("🚲open Spritz now.", 13, 0, true, true),
+            ("😀open sprint now.", 17, 0, true, true),
+            ("😀.", 2, 0, true, true),
+        ] {
+            assert!(r.correction(value, caret, len, focus, safe).is_none());
+        }
+    }
+    #[test]
+    fn early_edit_does_not_authorize_a_replacement() {
+        let original = "Open sprint now";
+        let edited = "Open Spritz now";
+        let anchor = DictationReceipt::capture(original, 15, 0, original).unwrap();
+        assert!(DictationReceipt::capture(edited, 11, 0, original).is_none());
+        assert!(!anchor.matches(edited, 11, 0));
+        assert_eq!(
+            anchor.correction(edited, 11, 0, true, true).as_deref(),
+            Some(edited)
+        );
+    }
+
+    #[test]
+    fn ignore_continuations_and_rewrites() {
+        assert!(local_change("sprint", "Spritz"));
+        assert!(local_change("book a visit", "book a new visit"));
+        assert!(local_change("seven seven days", "seven days"));
+        assert!(local_change("Call me", "Call me."));
+        for edit in [
+            "call me later",
+            "please call me",
+            "Good morning",
+            "call me\nanother note",
+            "",
+            " call me ",
+        ] {
+            assert!(!local_change("call me", edit));
+        }
+    }
+}

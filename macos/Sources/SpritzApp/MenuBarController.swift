@@ -6,6 +6,7 @@ import Foundation
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let bridge: SpritzBridge
     private let openSettings: () -> Void
+    private var preparingReview = false
     private var reviewWindow: DictationReviewWindow?
     private var statusItem: NSStatusItem?
 
@@ -213,15 +214,28 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
     @objc private func toggleLaunchAtLogin() { bridge.setLaunchAtLogin(!bridge.snapshot.launchAtLogin) }
     @objc private func reviewLast() {
-        if let reviewWindow, reviewWindow.isVisible {
+        guard !preparingReview else { return }
+        if let reviewWindow, reviewWindow.isVisible,
+           let session = reviewWindow.session, bridge.reviewValid(session) {
             reviewWindow.makeKeyAndOrderFront(nil)
             return
         }
-        let window = DictationReviewWindow(bridge: bridge)
-        reviewWindow = window
-        window.center()
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
+        reviewWindow?.close()
+        preparingReview = true
+        let origin = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        Task { @MainActor in
+            defer { preparingReview = false }
+            await bridge.prepareReview()
+            guard origin == NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+                bridge.endReview()
+                return
+            }
+            let window = DictationReviewWindow(bridge: bridge)
+            reviewWindow = window
+            window.center()
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+        }
     }
     @objc private func copyTelemetry() { bridge.copyToPasteboard(bridge.telemetryReport()) }
     @objc private func openConfig() {

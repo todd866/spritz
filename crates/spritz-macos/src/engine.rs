@@ -234,6 +234,8 @@ pub struct SpritzEngine {
     chatgpt_build: Option<u64>,
     released_at: Option<f64>,
     review_context: Option<(u64, Context)>,
+    review_anchor: Option<DictationReceipt>,
+    pub(crate) draft: Option<crate::reviews::Draft>,
     agy_runner: AgyRefinementRunner,
     scroll_slot_seq: u64,
     scroll_grid_seq: u64,
@@ -314,6 +316,8 @@ impl SpritzEngine {
             chatgpt_build: None,
             released_at: None,
             review_context: None,
+            review_anchor: None,
+            draft: None,
             agy_runner: AgyRefinementRunner::default(),
             scroll_slot_seq: 0,
             scroll_grid_seq: 0,
@@ -542,6 +546,11 @@ impl SpritzEngine {
     // MARK: - App / Workspace / AX focus lifecycle
 
     pub fn on_app_activated(&mut self, pid: i32, bundle_id: String) {
+        let own_window = pid == std::process::id() as i32;
+        if !spritz_core::feedback::retain_review(self.draft.is_some(), own_window,
+                self.draft.as_ref().is_some_and(|d| d.fresh())) {
+            self.draft = None;
+        }
         self.collapse_browser();
         self.native_capture.cancel();
         self.clear_dictation();
@@ -563,6 +572,7 @@ impl SpritzEngine {
     }
 
     pub fn on_sleep_or_resign(&mut self) {
+        self.draft = None;
         self.native_capture.cancel();
         self.clear_dictation();
         self.collapse_browser();
@@ -688,6 +698,7 @@ impl SpritzEngine {
         self.dictation.embedded = true;
         if let Some(exp) = self.dictation.expires_at_secs {
             if epoch_secs() > exp {
+                self.review_anchor = None;
                 self.dictation.clear(true);
             }
         }
@@ -1092,6 +1103,7 @@ impl SpritzEngine {
             self.record_metric(TelemetryMetric::RefinementCancel, None);
         }
         self.agy_runner.cancel();
+        self.review_anchor = None;
         self.dictation_element = None;
         self.dictation_expiry_timer = None;
         self.receipt_capture_timer = None;
@@ -1110,6 +1122,7 @@ impl SpritzEngine {
         capture_whole_field: bool,
     ) {
         self.agy_runner.cancel();
+        self.review_anchor = None;
         self.dictation.begin_native(
             text.clone(),
             pid,
@@ -1233,9 +1246,11 @@ impl SpritzEngine {
                 gen_id,
                 text,
                 baseline,
+                anchor,
             } => {
                 // The AX worker may already have queued a result before cancellation.
                 if !self.native_capture.current(gen_id) { return; }
+                self.native_capture.cancel();
                 let context = self.released_at.take().filter(|_| {
                     baseline.focus_generation == self.focus_cache.bridge_focus_generation
                         && self.focus_cache.focused_pid == Some(baseline.pid)
@@ -1256,35 +1271,53 @@ impl SpritzEngine {
                     baseline.sel_len,
                     false,
                 );
+                self.review_anchor = context.and(anchor);
                 self.review_context = context.map(|c| (self.dictation.session_id, c));
             }
         }
     }
 
-    pub fn review_source(&self) -> Option<(u64, &str)> {
-        let (id, _) = self.review_context?;
+    pub fn prepare_review(&mut self) -> bool {
+        self.draft = None;
+        let Some((id, context)) = self.review_context else { return false; };
         let d = &self.dictation;
-        if id != d.session_id || d.expires_at_secs? <= epoch_secs()
-            || d.source_text.len() > 16000 || is_secure_event_input_enabled() {
-            return None;
+        let Some(until) = d.expires_at_secs else { return false; };
+        if id != d.session_id || until <= epoch_secs() || d.source_text.len() > 16000
+            || is_secure_event_input_enabled() || self.focus_cache.is_secure {
+            return false;
         }
-        Some((id, &d.source_text))
+        let mut draft = crate::reviews::Draft {
+            session: id, text: d.source_text.clone(), context, until,
+            candidate: None, pending: None,
+        };
+        if let (Some(pid), Some(el), Some(receipt)) =
+            (d.target_pid, self.dictation_element.as_ref(), self.review_anchor.as_ref()) {
+            if !d.applying && d.applied_index == 0 && receipt.text == d.source_text
+                && self.focus_cache.focused_pid == Some(pid)
+                && self.focus_cache.bridge_focus_generation == d.target_focus_generation
+                && self.focus_cache.element.as_ref() == Some(el) {
+                draft.check_once(pid, el.clone(), receipt.clone());
+            }
+        }
+        self.draft = Some(draft);
+        true
     }
 
     pub fn confirm_review(&mut self, id: u64, topic: Topic, intended: &str) -> Result<String, &'static str> {
-        let d = &self.dictation;
         let valid = may_save(
             self.review_context.is_some_and(|(sid, _)| sid == id),
-            d.session_id == id,
-            d.expires_at_secs.is_some_and(|t| epoch_secs() < t) && !is_secure_event_input_enabled(),
+            self.draft.as_ref().is_some_and(|d| d.session == id),
+            self.draft.as_ref().is_some_and(|d| d.fresh()),
             !intended.trim().is_empty(),
         );
-        let Some((_, context)) = self.review_context.filter(|_| valid) else {
+        let Some(draft) = self.draft.as_ref().filter(|_| valid) else {
             return Err("Review unavailable. Check the text or review a fresh dictation.");
         };
-        let review = Review::compare(TelemetryStore::utc_day_now(), context, topic, &d.source_text, intended)
+        let review = Review::compare(TelemetryStore::utc_day_now(), draft.context, topic, &draft.text, intended)
             .ok_or("Enter 1–512 intended words. Each text must fit within 16 KB.")?;
         let result = crate::reviews::report(Some(review), false).map_err(|_| "Could not save local review.")?;
+        self.draft = None;
+        self.review_anchor = None;
         self.review_context = None;
         Ok(result)
     }
@@ -1899,6 +1932,8 @@ impl EventTapSink for SpritzEngine {
             FnAction::Start => {
                 self.record_metric(TelemetryMetric::FnHold, None);
                 self.collapse_browser();
+                self.draft = None;
+                self.review_anchor = None;
                 self.review_context = None;
                 self.released_at = None;
                 self.native_capture.cancel();

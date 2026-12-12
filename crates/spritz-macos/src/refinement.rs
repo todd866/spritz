@@ -28,6 +28,7 @@ pub enum NativeCaptureEvent {
         gen_id: u64,
         text: String,
         baseline: BaselineCapture,
+        anchor: Option<spritz_core::dictation::DictationReceipt>,
     },
 }
 
@@ -206,11 +207,17 @@ fn run_poll_loop<F>(
         }
 
         if stable >= 2 {
+            // Save read-only boundaries at observation time, before any fast manual edit.
+            // The later AX check for replacing text is intentionally independent.
+            let anchor = (val.len() <= 256_000).then(||
+                spritz_core::dictation::DictationReceipt::capture(&val, loc, len, &text)
+            ).flatten();
             dispatch_main(move || {
                 cb(NativeCaptureEvent::Captured {
                     gen_id,
                     text,
                     baseline,
+                    anchor,
                 })
             });
             return;

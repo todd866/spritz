@@ -220,6 +220,18 @@ impl DictationReceipt {
         })
     }
 
+    pub(crate) fn edited_span(&self, value: &str, caret: usize, selected: usize) -> Option<String> {
+        if selected != 0 || value.len() > 256_000 { return None; }
+        let units: Vec<_> = value.encode_utf16().collect();
+        let start = self.prefix_u16.len();
+        let end = units.len().checked_sub(self.suffix_u16.len())?;
+        if start >= end || !(start..=end).contains(&caret)
+            || !units.starts_with(&self.prefix_u16) || !units.ends_with(&self.suffix_u16) {
+            return None;
+        }
+        String::from_utf16(&units[start..end]).ok()
+    }
+
     pub fn matches(&self, value: &str, sel_loc_utf16: usize, sel_len_utf16: usize) -> bool {
         if sel_len_utf16 != 0 {
             return false;

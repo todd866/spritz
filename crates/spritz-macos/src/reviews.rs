@@ -176,3 +176,71 @@ mod tests {
         fs::remove_file(&p).unwrap();
     }
 }
+
+// An explicitly opened review owns a read-only copy. It never retains an AX
+// element after the one-shot read, or any ability to write to the destination.
+pub struct Draft {
+    pub session: u64,
+    pub text: String,
+    pub context: spritz_core::feedback::Context,
+    pub until: f64,
+    pub candidate: Option<String>,
+    pub pending: Option<std::sync::mpsc::Receiver<Option<String>>>,
+}
+
+impl Draft {
+    pub fn fresh(&self) -> bool {
+        crate::cf::epoch_secs() < self.until
+            && !crate::secure_input::is_secure_event_input_enabled()
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let Some(reader) = self.pending.as_ref() else {
+            return false;
+        };
+        match reader.try_recv() {
+            Ok(value) => self.candidate = value,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => (),
+        }
+        self.pending = None;
+        false
+    }
+
+    pub fn check_once(
+        &mut self,
+        pid: i32,
+        element: crate::cf::CFRef,
+        receipt: spritz_core::dictation::DictationReceipt,
+    ) {
+        use crate::{ax, secure_input::is_secure_event_input_enabled};
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending = Some(rx);
+        std::thread::spawn(move || {
+            if is_secure_event_input_enabled() {
+                return;
+            }
+            let snap = ax::inspect_focused_element_for_pid(pid, 0.08);
+            if !snap.have_field_info
+                || snap.is_secure
+                || !snap.is_editable
+                || snap.element.as_ref() != Some(&element)
+                || is_secure_event_input_enabled()
+            {
+                return;
+            }
+            let Some((value, caret, len)) = ax::read_field_value_and_selection(&element, 0.08)
+            else {
+                return;
+            };
+            let candidate = receipt.correction(
+                &value,
+                caret,
+                len,
+                ax::verify_focused_element_fast(pid, &element),
+                !is_secure_event_input_enabled(),
+            );
+            let _ = tx.send(candidate);
+        });
+    }
+}

@@ -551,6 +551,7 @@ final class SpritzBridge: ObservableObject {
 
 struct ReviewSource: Decodable {
     let session: UInt64
+    let candidate: String?
     let text: String
 }
 
@@ -559,6 +560,24 @@ extension SpritzBridge {
         guard let pointer else { return "" }
         defer { spritz_free_cstr(pointer) }
         return String(cString: pointer)
+    }
+
+    func prepareReview() async {
+        guard let engine, spritz_prepare_review(engine) else { return }
+        // The original app must still have focus. Never wait for AX on the UI thread.
+        for _ in 0..<18 {
+            guard self.engine == engine, spritz_review_pending(engine) else { return }
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+        }
+    }
+
+    func reviewValid(_ session: UInt64) -> Bool {
+        guard let engine else { return false }
+        return spritz_review_valid(engine, session)
+    }
+
+    func endReview() {
+        if let engine { spritz_end_review(engine) }
     }
 
     func reviewSource() -> ReviewSource? {

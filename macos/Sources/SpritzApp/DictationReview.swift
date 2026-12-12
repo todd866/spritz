@@ -3,17 +3,24 @@ import SwiftUI
 
 @MainActor
 final class DictationReviewWindow: NSWindow {
+    private let bridge: SpritzBridge
+    let session: UInt64?
+
     init(bridge: SpritzBridge) {
+        self.bridge = bridge
+        let source = bridge.reviewSource()
+        session = source?.session
         super.init(contentRect: NSRect(x: 0, y: 0, width: 520, height: 510),
                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         title = "Dictation review"
         isReleasedWhenClosed = false
         isRestorable = false
         contentMinSize = NSSize(width: 420, height: 430)
-        contentView = NSHostingView(rootView: DictationReview(bridge: bridge))
+        contentView = NSHostingView(rootView: DictationReview(bridge: bridge, source: source))
     }
 
     override func close() {
+        bridge.endReview()
         contentView = nil
         super.close()
     }
@@ -28,12 +35,11 @@ struct DictationReview: View {
     @State private var message = ""
     @State private var confirmingErase = false
 
-    init(bridge: SpritzBridge, fixture: ReviewSource? = nil) {
+    init(bridge: SpritzBridge, source current: ReviewSource?, preview: Bool = false) {
         self.bridge = bridge
-        let current = fixture ?? bridge.reviewSource()
         _sample = State(initialValue: current)
-        _intended = State(initialValue: current?.text ?? "")
-        _history = State(initialValue: fixture == nil ? bridge.reviewHistory() : "No saved reviews yet.")
+        _intended = State(initialValue: current?.candidate ?? current?.text ?? "")
+        _history = State(initialValue: preview ? "No saved reviews yet." : bridge.reviewHistory())
     }
 
     var body: some View {
@@ -51,6 +57,17 @@ struct DictationReview: View {
                             Text($0).tag($0)
                         }
                     }.fixedSize()
+                }
+                if let edit = sample.candidate {
+                    HStack {
+                        Label("Edit detected in the original field", systemImage: "pencil")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(intended == sample.text ? "Use edit" : "Use original") {
+                            intended = intended == sample.text ? edit : sample.text
+                        }
+                        .controlSize(.small)
+                    }
                 }
                 TextEditor(text: $intended)
                     .autocorrectionDisabled()
@@ -103,7 +120,8 @@ struct DictationReview: View {
             guard let id = sample?.session else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                if bridge.reviewSource()?.session != id {
+                if !bridge.reviewValid(id) {
+                    bridge.endReview()
                     discard("Review expired. Reopen for the latest dictation.")
                     return
                 }

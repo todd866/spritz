@@ -1,0 +1,24 @@
+retain false false false false
+offer false false false false false
+offer false false false true false
+retain false false true false
+offer false false true false false
+offer false false true true false
+retain false true false false
+offer false true false false false
+offer false true false true false
+retain false true true false
+offer false true true false false
+offer false true true true false
+retain true false false false
+offer true false false false false
+offer true false false true false
+retain true false true false
+offer true false true false false
+offer true false true true false
+retain true true false false
+offer true true false false false
+offer true true false true false
+retain true true true true
+offer true true true false false
+offer true true true true true

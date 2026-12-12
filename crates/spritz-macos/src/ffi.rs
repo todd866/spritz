@@ -513,11 +513,31 @@ pub extern "C" fn spritz_telemetry_report(engine: *const SpritzEngine) -> *mut c
 }
 
 #[no_mangle]
+pub extern "C" fn spritz_prepare_review(engine: *mut SpritzEngine) -> bool {
+    unsafe { engine.as_mut() }.is_some_and(SpritzEngine::prepare_review)
+}
+
+#[no_mangle]
+pub extern "C" fn spritz_review_pending(engine: *mut SpritzEngine) -> bool {
+    unsafe { engine.as_mut() }.and_then(|e| e.draft.as_mut()).is_some_and(|d| d.poll())
+}
+
+#[no_mangle]
+pub extern "C" fn spritz_review_valid(engine: *const SpritzEngine, id: u64) -> bool {
+    unsafe { engine.as_ref() }.and_then(|e| e.draft.as_ref()).is_some_and(|d| d.session == id && d.fresh())
+}
+
+#[no_mangle]
+pub extern "C" fn spritz_end_review(engine: *mut SpritzEngine) {
+    if let Some(e) = unsafe { engine.as_mut() } { e.draft = None; }
+}
+
+#[no_mangle]
 pub extern "C" fn spritz_review_source(engine: *const SpritzEngine) -> *mut c_char {
-    let Some((session, text)) = (unsafe { engine.as_ref() }).and_then(SpritzEngine::review_source) else {
+    let Some(d) = (unsafe { engine.as_ref() }).and_then(|e| e.draft.as_ref()).filter(|d| d.fresh()) else {
         return std::ptr::null_mut();
     };
-    into_c_string(serde_json::json!({"session": session, "text": text}).to_string())
+    into_c_string(serde_json::json!({"session":d.session, "text":d.text, "candidate":d.candidate}).to_string())
 }
 
 #[no_mangle]

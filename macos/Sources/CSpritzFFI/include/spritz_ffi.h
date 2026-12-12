@@ -82,6 +82,10 @@ void spritz_handle_touchbar_request(
     const char *login_error
 );
 
+bool spritz_prepare_review(SpritzEngine *engine);
+bool spritz_review_pending(SpritzEngine *engine);
+bool spritz_review_valid(const SpritzEngine *engine, uint64_t session);
+void spritz_end_review(SpritzEngine *engine);
 char *spritz_review_source(const SpritzEngine *engine);
 char *spritz_confirm_review(SpritzEngine *engine, uint64_t session, const char *topic, const char *intended);
 char *spritz_review_history(bool erase);
