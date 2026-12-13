@@ -1,6 +1,6 @@
 # Spritz
 
-Clean-room native Rust + SwiftUI/AppKit keyboard-first emoji picker for macOS. ~3.2 MB release bundle, zero non-system dylibs, MIT licensed.
+Clean-room native Rust + SwiftUI/AppKit keyboard-first emoji picker for macOS. Apple Silicon, macOS 14+, MIT licensed.
 
 <table>
   <tr>
@@ -169,9 +169,9 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for module details and how th
 
 ### Checking Fn after a ChatGPT update
 
-Spritz distinguishes a quick Fn tap from a hold at 300 ms. The macOS event tap returns the original modifier event, so ChatGPT can receive it independently. ChatGPT owns the microphone, transcription and initial insertion in pass-through mode. Spritz can offer a separate local review of a change in the focused field. The settings indicator observes ChatGPT's helper process. It does not route audio.
+Spritz distinguishes a quick Fn tap from a hold at 300 ms. The macOS event tap returns the original modifier event, so ChatGPT can receive it independently. ChatGPT records, transcribes and inserts the text in pass-through mode. Spritz can offer a separate local review of a change in the focused field. The settings indicator observes ChatGPT's helper process. It does not route audio.
 
-The helper may start after the main app. Spritz rechecks after 1, 2, 4, 8, 15 and 30 seconds before returning to once per minute. A process query error shows “Fn status unavailable”. This alone does not establish that dictation failed.
+The helper may start after the main app. Spritz rechecks after 1, 2, 4, 8, 15 and 30 seconds before returning to once per minute. The Spritz keyboard listener pauses while Settings has keyboard focus and resumes when you switch back to a document if permissions and pause settings allow it. A process query error shows “Fn status unavailable”. This alone does not establish that dictation failed.
 
 Run the local diagnostic after a normal hold.
 
@@ -179,11 +179,20 @@ Run the local diagnostic after a normal hold.
 python3 scripts/check_dictation.py --hours 24
 ```
 
-The command reads bundle metadata, the Fn keybinding and local startup events since the later of the requested cutoff or the bundle modification time. It does not initiate recording, request permissions, read the clipboard, launch ChatGPT, save transcripts or send a network request. The output contains aggregate counts only. Missing observations or a changed log format are inconclusive. A completion event measures the renderer’s lifecycle. Confirm insertion separately in a disposable text field. The median measures the interval between release and completion, excluding speech time.
+The command reads bundle metadata, the Fn keybinding and local startup events since the later of the requested cutoff or the bundle modification time. It does not initiate recording, request permissions, read the clipboard, launch ChatGPT, save transcripts or send a network request. The output contains aggregate counts only. Missing observations or a changed log format are inconclusive. A completion event measures the renderer’s lifecycle. Confirm insertion separately in a disposable text field. The report gives median time to first audio and release-to-completion median and p95. The latter two exclude speaking time.
+
+Add `--spritz-days 2` for the installed Spritz version and separate UTC day counts. A ChatGPT completion can occur without Spritz ever seeing stable text. The Spritz counts can include other app versions and time windows. Do not divide one set of counters by the other. The diagnostic skips missing metrics.
+
+Spritz waits for three matching reads of the changed text and its caret or selection. It tolerates a delayed caret, field read error or inconsistent text for up to 1.5 seconds at a time. If the editor leaves exactly the inserted text selected, Spritz allows local review only. It skips replacement and Antigravity for that observation.
 
 ### Reviewing a dictation on Mac
 
 Choose **Review Last Dictation…** from the menu bar within two minutes of a stable insertion. Check the original, edit **What I meant** and choose a topic. **Confirm exact** records a good sample. **Save comparison** records a correction. Neither changes the destination document. A new hold replaces the previous opportunity. Unreadable fields, secure input, changed focus during capture, expired sessions and manual whole-field analysis do not provide review samples.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/review-dark.png">
+  <img src="docs/screenshots/review-light.png" alt="Review a single name correction across four sources with sample data" width="460">
+</picture>
 
 The comparison uses the text Spritz saw inserted. This may include changes made by the destination app. The reference is what you explicitly confirm, never a guess based on subsequent typing. Comparisons use case-insensitive Unicode word boundaries and count substitutions, missing words and extra words against the reference. Exact matching also checks formatting. Both inputs are limited to 512 words and 16,000 UTF-8 bytes. The delay includes polling and settling time after Fn release.
 
@@ -212,19 +221,32 @@ sprint = "Spritz"
 
 Use lowercase spoken forms and exact target spellings. The accessibility adapter can read a full field to isolate the insertion and verify replacements. Nearby context stays in memory and is excluded from prompts and history. The separate Antigravity review can process the original dictation when enabled. Choose **Text review → Off** to disable that step.
 
-On macOS 27 or later, **Compare with Apple** is off at launch. Enabling it requires an installed English speech model and microphone access. The separate Australian English download button appears if a model is missing. It does not enable capture. During eligible holds the comparison uses a second microphone stream on device. It starts after hold detection, so it may miss the first word. It stops at release or 60 seconds. Spritz discards late results after five seconds and never inserts Apple output.
+On macOS 27 or later, enable either or both comparisons in Settings. Both are off at launch and require microphone access.
 
-Review a sample to score the alternatives available when review opened against the same confirmed wording. Fewer word edits wins, with an exact match breaking ties. Missing results are skipped. History includes per-source edit counts, exact-match flags and Apple completion time when available. Apple timing runs from release to final result. The inserted-text timing also includes field polling and three consecutive matching reads. Compare similar samples, including names, numbers and medical terms, before drawing conclusions about accuracy or speed.
+- **Compare with Apple** uses an installed English speech model. The separate Australian English download button installs the model without starting capture.
+- **Compare with Whisper** uses a local `whisper-cli` in `/opt/homebrew/bin` or `/usr/local/bin` and `~/.local/share/whisper-models/ggml-large-v3-turbo-q5_0.bin`. It pipes audio directly to the CPU recogniser after release. Spritz runs no server and writes no audio files.
 
-Run `lean +leanprover/lean4:v4.36.0 --run proofs/Context.lean | diff - proofs/context.txt` to regenerate and compare the decision and settling cases replayed by Rust.
+The comparisons share one additional microphone input during eligible Fn holds. Capture starts after hold detection and can miss the first word. It stops at release or 60 seconds. Spritz ignores Apple results more than five seconds after release and Whisper results more than 20 seconds after release. ChatGPT never waits for these results.
+
+**Review Last Dictation…** updates as results arrive. Saving scores only the available alternatives against your confirmed wording. Fewer word edits wins, with an exact match breaking ties. History includes per-source edit counts, exact-match flags and completion times when available. Compare similar samples, including names, numbers and medical terms, before drawing conclusions about accuracy or speed.
+
+**Simulated +250 ms** tests whether using nearby names and another transcript would have helped. For a verified insertion with a local result, Spritz considers results available within 250 ms of the stable field observation. If that observation took over four seconds or no results met the deadline, the sample counts as late. A proposed change needs one unambiguous nearby spelling, agreement on the remaining words and no conflicting timely result. Spritz chooses before using your confirmed wording to score the change. Only the outcome is added to the record. This experiment never changes the destination text or adds a delay.
+
+Run `scripts/test-comparison.sh` for silent audio conversion tests or add `--whisper` to transcribe the Homebrew sample on Apple Silicon. Neither test opens the microphone. Check the decision vectors replayed by Rust with the following commands.
+
+```sh
+for name in Context Capture Choice Listening; do
+  lean +leanprover/lean4:v4.36.0 --run "proofs/$name.lean" | diff - "proofs/$(echo "$name" | tr A-Z a-z).txt" || exit 1
+done
+```
 
 #### Remember a correction
 
-Switch between **Inserted**, **Nearby** and **Apple** to inspect the available results without changing the reference text. For **Names** and **Technical** reviews, Spritz can offer **Remember** for a single replacement of up to three spoken words with one mixed-case name. The checkbox starts off and resets when you edit the reference or change topic. Only select it for a pair you want to keep.
+Switch between **Inserted**, **Nearby**, **Apple** and **Whisper** to inspect the available results without changing the reference text. For **Names** and **Technical** reviews, Spritz can offer **Remember** for a single replacement of up to three spoken words with one mixed-case name. The checkbox starts off and resets when you edit the reference or change topic. Only select it for a pair you want to keep.
 
 Checked pairs are stored separately from history in the owner-only file `~/Library/Application Support/Spritz/dictation-spellings.json`. Up to 128 pairs remain until **Forget spellings…** is used. **Clear history…** deletes comparison records only. Manual config aliases take precedence and are unaffected by both controls. A remembered spelling still requires the target name nearby and explicit use. No personal vocabulary is sent to a transcription service by this feature.
 
-The report groups paired word edits and wins by ChatGPT build and topic. Time percentiles use nearest ranks over the same timed pairs in each group. Apple time ends at the local final result. Inserted time ends at the stable field observation. A low sample count or selective reviews limit what the comparison can tell you.
+The report groups paired word edits and wins by ChatGPT build and topic. Time percentiles use nearest ranks over the same timed pairs in each group. Apple and Whisper times end at each local final result. Inserted time ends at the stable field observation. A low sample count or selective reviews limit what the comparison can tell you.
 
 Check the opt-in decision with `lean +leanprover/lean4:v4.36.0 --run proofs/Spelling.lean | diff - proofs/spelling.txt`.
 

@@ -160,7 +160,16 @@ struct SettingsView: View {
                         Task { await bridge.installComparisonModel() }
                     }.controlSize(.small).disabled(bridge.comparisonPending)
                 }
-                Text("Uses the mic during Fn holds for this session. Apple compares on device. ChatGPT inserts the text.")
+                HStack {
+                    iconBox("waveform.badge.mic")
+                    Text("Compare with Whisper")
+                    Spacer()
+                    Text(bridge.whisperStatus).font(.caption).foregroundStyle(.secondary)
+                    Button(bridge.whisperEnabled ? "Stop" : "Enable") {
+                        Task { await bridge.toggleComparison(whisper: true) }
+                    }.controlSize(.small).disabled(bridge.comparisonPending)
+                }.help("Uses the local whisper-cli and Large v3 Turbo Q5 model. No audio files or server.")
+                Text("On-device comparisons use the mic during Fn holds until quit. ChatGPT still inserts the text.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             // Footer instrument datum + config link
@@ -218,20 +227,26 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func show(bridge: SpritzBridge) {
         self.bridge = bridge
         let w = window ?? {
-            let hosting = NSHostingView(rootView: SettingsView(bridge: bridge))
             let win = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(bridge: bridge)))
             win.title = "Spritz Settings"
             win.styleMask = [.titled, .closable]
             win.isReleasedWhenClosed = false
             win.delegate = self
             win.center()
-            _ = hosting
             window = win
             return win
         }()
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        bridge.setUISuspended(true)
+    }
+
+    // Leaving Settings open behind a document must not disable Fn there.
+    func windowDidBecomeKey(_ notification: Notification) {
+        bridge?.setUISuspended(true)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        bridge?.setUISuspended(false)
     }
 
     func windowWillClose(_ notification: Notification) {

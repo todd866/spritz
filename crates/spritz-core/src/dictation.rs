@@ -232,6 +232,10 @@ impl DictationReceipt {
         String::from_utf16(&units[start..end]).ok()
     }
 
+    pub fn evidence(&self) -> crate::choice::Evidence {
+        crate::choice::Evidence::new(&self.prefix_u16, &self.suffix_u16)
+    }
+
     pub fn nearby_suggestion(&self, aliases: &std::collections::HashMap<String,String>) -> Option<String> {
         crate::nearby::suggest(&self.text, &self.prefix_u16, &self.suffix_u16, aliases)
     }

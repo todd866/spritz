@@ -349,6 +349,7 @@ impl SpritzEngine {
         self.alive.store(false, Ordering::SeqCst);
         ACTIVE_ENGINE_PTR.store(0, Ordering::SeqCst);
         self.event_tap = None;
+        self.trial = Default::default();
         self.carbon_hotkey = None;
         self.native_capture.cancel();
         self.agy_runner.cancel();
@@ -391,8 +392,9 @@ impl SpritzEngine {
             let _ = self.state.save_atomic(&self.state_path);
         }
 
-        let should_run =
-            self.accessibility && self.input_monitoring && !paused && !self.ui_suspended;
+        let should_run = spritz_core::capture::listen(
+            self.accessibility, self.input_monitoring, paused, self.ui_suspended,
+        );
         if should_run {
             if self.event_tap.is_none() {
                 let raw: *mut SpritzEngine = self;
@@ -401,8 +403,13 @@ impl SpritzEngine {
             self.active = self.event_tap.is_some();
         } else {
             self.event_tap = None;
-            self.trial = Default::default();
             self.active = false;
+            self.trial = Default::default();
+            if self.native_capture.active() {
+                self.native_capture.cancel();
+                self.record_metric(TelemetryMetric::NativeInterrupted, None);
+                self.clear_dictation();
+            }
         }
         self.publish_touchbar(false);
         self.notify_ui();
@@ -559,8 +566,7 @@ impl SpritzEngine {
             self.draft = None;
         }
         self.collapse_browser();
-        self.native_capture.cancel();
-        self.clear_dictation();
+        self.cancel_for_focus_change();
         self.recent_typing.clear();
 
         extern "C" fn noop_note() {}
@@ -570,6 +576,14 @@ impl SpritzEngine {
             .observe_app(pid, bundle_id, ax_observer_event);
         self.spawn_cache_seed(pid, false);
         self.publish_touchbar(false);
+    }
+
+    fn cancel_for_focus_change(&mut self) {
+        if self.native_capture.active() {
+            self.record_metric(TelemetryMetric::NativeFocusLost, None);
+        }
+        self.native_capture.cancel();
+        self.clear_dictation();
     }
 
     pub fn on_space_changed(&mut self) {
@@ -589,13 +603,14 @@ impl SpritzEngine {
         let seq = self.focus_cache.next_refresh_seq();
         let alive = Arc::clone(&self.alive);
         let timeout = if is_live_typing { 0.15 } else { 0.5 };
-        spawn_ax_snapshot(pid, seq, timeout, move |_s, snap| {
+        spawn_ax_snapshot(pid, seq, timeout, move |seq, snap| {
             if !alive.load(Ordering::SeqCst) {
                 return;
             }
             let ptr = ACTIVE_ENGINE_PTR.load(Ordering::SeqCst);
             if ptr != 0 {
                 let eng = unsafe { &mut *(ptr as *mut SpritzEngine) };
+                if !eng.focus_cache.is_latest(seq) { return; }
                 if is_live_typing {
                     eng.focus_cache.apply_live_refresh(snap);
                 } else {
@@ -628,18 +643,18 @@ impl SpritzEngine {
             if self.picker_visible {
                 self.collapse_browser();
             }
-            self.native_capture.cancel();
-            self.clear_dictation();
+            self.cancel_for_focus_change();
         }
         let seq = self.focus_cache.next_refresh_seq();
         let alive = Arc::clone(&self.alive);
-        spawn_ax_snapshot(pid, seq, 0.25, move |_s, snap| {
+        spawn_ax_snapshot(pid, seq, 0.25, move |seq, snap| {
             if !alive.load(Ordering::SeqCst) {
                 return;
             }
             let ptr = ACTIVE_ENGINE_PTR.load(Ordering::SeqCst);
             if ptr != 0 {
                 let eng = unsafe { &mut *(ptr as *mut SpritzEngine) };
+                if !eng.focus_cache.is_latest(seq) { return; }
                 eng.focus_cache.apply_snapshot(snap, true);
                 eng.publish_touchbar(false);
             }
@@ -978,6 +993,8 @@ impl SpritzEngine {
     // MARK: - Dictation capture, alternatives & review
 
     pub fn analyse_focused_text(&mut self) {
+        if self.focus_cache.is_secure || is_secure_event_input_enabled()
+            || self.config.exclude_bundle_ids.contains(&self.focus_cache.front_bundle) { return; }
         let Some(pid) = self.focus_cache.focused_pid else {
             return;
         };
@@ -988,7 +1005,7 @@ impl SpritzEngine {
             let Some(el) = snap.element.filter(|_| snap.is_editable && !snap.is_secure) else {
                 return;
             };
-            let Some((value, sel_loc, sel_len)) = ax::read_field_value_and_selection(&el, 0.25) else {
+            let Some((value, _, _)) = ax::read_field_value_and_selection(&el, 0.25) else {
                 return;
             };
             if value.trim().is_empty() || value.len() > 24_000 {
@@ -1004,7 +1021,13 @@ impl SpritzEngine {
                     if eng.dictation.session_id != session {
                         return;
                     }
-                    eng.begin_dictation_alternatives(value, Some(el), Some(pid), sel_loc, sel_len, true);
+                    if eng.focus_cache.focused_pid != Some(pid) || eng.focus_cache.is_secure
+                        || is_secure_event_input_enabled() || !verify_focused_element_fast(pid, &el)
+                        || eng.config.exclude_bundle_ids.contains(&eng.focus_cache.front_bundle) { return; }
+                    eng.native_capture.cancel();
+                    eng.review_context = None;
+                    eng.trial = Default::default();
+                    eng.begin_dictation_alternatives(value, Some(el), Some(pid), None, false);
                 }
             });
         });
@@ -1023,6 +1046,10 @@ impl SpritzEngine {
             return;
         }
         let chosen = self.dictation.choices[index].clone();
+        if !self.dictation.copy_only && chosen == self.dictation.current_text {
+            if !keep_open { self.collapse_browser(); }
+            return;
+        }
         if self.dictation.copy_only {
             self.copy_dictation_choice(&chosen);
             return;
@@ -1112,7 +1139,12 @@ impl SpritzEngine {
     }
 
     fn clear_dictation(&mut self) {
-        self.trial = Default::default();
+        // An explicit review has no field-write capability. Allow already
+        // released audio to finish while its draft is open in our own window.
+        if !self.draft.as_ref().is_some_and(|d| d.fresh() && d.trial_id == self.trial.id
+            && self.trial.released.is_some()) {
+            self.trial = Default::default();
+        }
         if self.dictation.busy {
             self.record_metric(TelemetryMetric::RefinementCancel, None);
         }
@@ -1131,9 +1163,8 @@ impl SpritzEngine {
         text: String,
         element: Option<CFRef>,
         pid: Option<i32>,
-        sel_loc: usize,
-        sel_len: usize,
-        capture_whole_field: bool,
+        receipt: Option<DictationReceipt>,
+        local_only: bool,
     ) {
         self.agy_runner.cancel();
         self.review_anchor = None;
@@ -1145,17 +1176,18 @@ impl SpritzEngine {
             epoch_secs(),
         );
         self.dictation_element = element.clone();
-        if capture_whole_field {
-            if element.is_some() {
-                let _ = (sel_loc, sel_len);
-                self.capture_dictation_receipt(text.clone());
-            }
+        if local_only {
+            self.dictation.copy_only = true;
+            self.dictation.status = "Selected text · local review only".into();
+        } else if let Some(receipt) = receipt {
+            // Already observed three times. The Use action still rechecks the field.
+            self.dictation.receipt = Some(receipt);
         } else {
             self.capture_dictation_receipt(text.clone());
         }
         self.schedule_dictation_expiry();
 
-        if self.config.refinement_provider == RefinementProvider::Antigravity
+        if !local_only && self.config.refinement_provider == RefinementProvider::Antigravity
             && text.len() <= 24_000
         {
             self.dictation.busy = true;
@@ -1248,6 +1280,7 @@ impl SpritzEngine {
     fn handle_native_capture_event(&mut self, ev: NativeCaptureEvent) {
         let generation = match &ev {
             NativeCaptureEvent::BaselineFailed(id) | NativeCaptureEvent::DiffMismatch(id)
+            | NativeCaptureEvent::ReadFailed(id) | NativeCaptureEvent::CaretMismatch(id)
             | NativeCaptureEvent::Timeout(id) | NativeCaptureEvent::Captured { gen_id: id, .. } => *id,
         };
         if !self.native_capture.current(generation) { return; }
@@ -1255,16 +1288,18 @@ impl SpritzEngine {
         let metric = match ev {
             NativeCaptureEvent::BaselineFailed(_) => TelemetryMetric::NativeBaselineFailed,
             NativeCaptureEvent::DiffMismatch(_) => TelemetryMetric::NativeDiffMismatch,
+            NativeCaptureEvent::ReadFailed(_) => TelemetryMetric::NativeReadFailed,
+            NativeCaptureEvent::CaretMismatch(_) => TelemetryMetric::NativeCaretMismatch,
             NativeCaptureEvent::Timeout(_) => TelemetryMetric::NativeCaptureTimeout,
-            NativeCaptureEvent::Captured { text, baseline, anchor, .. } => {
+            NativeCaptureEvent::Captured { text, baseline, anchor, local_only, recovered, .. } => {
                 let safe = self.active && !self.focus_cache.is_secure && !is_secure_event_input_enabled()
                     && !self.config.exclude_bundle_ids.contains(&self.focus_cache.front_bundle);
                 let current = baseline.focus_generation == self.focus_cache.bridge_focus_generation
                     && self.focus_cache.focused_pid == Some(baseline.pid)
                     && verify_focused_element_fast(baseline.pid, &baseline.element);
                 if !safe || !current {
-                    self.trial = Default::default();
-                    self.notify_ui();
+                    self.record_metric(TelemetryMetric::NativeFocusLost, None);
+                    self.clear_dictation();
                     return;
                 }
                 let context = self.released_at.take().map(|at| Context {
@@ -1274,14 +1309,15 @@ impl SpritzEngine {
                     replaced_selection: baseline.sel_len > 0,
                     observed_ms: ((monotonic_uptime_secs() - at) * 1000.0).round() as u64,
                 });
-                self.record_metric(TelemetryMetric::NativeTranscriptCaptured, None);
+                if recovered { self.record_metric(TelemetryMetric::NativeRecovered, None); }
+                if local_only { self.record_metric(TelemetryMetric::NativeSelected, None); }
+                self.record_metric(TelemetryMetric::NativeTranscriptCaptured, context.map(|c| c.observed_ms as f64));
                 self.begin_dictation_alternatives(
                     text,
                     Some(baseline.element),
                     Some(baseline.pid),
-                    baseline.sel_loc,
-                    baseline.sel_len,
-                    false,
+                    anchor.clone(),
+                    local_only,
                 );
                 self.review_anchor = context.and(anchor);
                 self.review_context = context.map(|c| (self.dictation.session_id, c));
@@ -1303,9 +1339,66 @@ impl SpritzEngine {
                 return;
             }
         };
-        self.trial = Default::default();
         self.record_metric(metric, None);
-        self.notify_ui();
+        self.clear_dictation();
+    }
+
+    pub fn end_review(&mut self) {
+        if self.draft.take().is_some() {
+            self.trial = Default::default();
+            self.notify_ui();
+        }
+    }
+
+    pub fn apple_result(&mut self, id: u64, text: &str) {
+        if !self.active || is_secure_event_input_enabled() || self.focus_cache.is_secure { return; }
+        if self.trial.accept(id,text,monotonic_uptime_secs()) {
+            self.record_metric(TelemetryMetric::AppleTrialReady, self.trial.result.as_ref().map(|x|x.1 as f64));
+            if let Some(d) = self.draft.as_mut().filter(|d| d.trial_id == Some(id) && d.fresh()) {
+                d.apple = self.trial.result.clone();
+            }
+        }
+    }
+
+    pub fn start_whisper(&mut self,id:u64,pcm:&[i16]) {
+        use crate::whisper::{self,Outcome};
+        let Some(release) = self.trial.released else { return; };
+        let elapsed = monotonic_uptime_secs() - release;
+        if !self.active || is_secure_event_input_enabled() || self.focus_cache.is_secure
+            || self.trial.id != Some(id) || self.trial.pending.is_some()
+            || self.trial.whisper.is_some() || self.trial.whisper_failed
+            || !(0.0..=2.0).contains(&elapsed) { return; }
+        let ticket = Arc::downgrade(self.trial.pending.insert(Arc::new(())));
+        let samples = pcm.to_vec();
+        let alive = Arc::clone(&self.alive);
+        self.record_metric(TelemetryMetric::WhisperTrialStarted, None);
+        std::thread::spawn(move || {
+            let budget = std::time::Duration::from_secs_f64(whisper::LIMIT as f64 - elapsed);
+            let outcome = whisper::run(samples, ticket.clone(), budget);
+            dispatch_main(move || {
+                if !alive.load(Ordering::SeqCst) || ticket.strong_count()==0 { return; }
+                let ptr = ACTIVE_ENGINE_PTR.load(Ordering::SeqCst);
+                if ptr==0 { return; }
+                let eng = unsafe { &mut *(ptr as *mut SpritzEngine) };
+                if eng.trial.id != Some(id) { return; }
+                eng.trial.pending = None;
+                let now = monotonic_uptime_secs();
+                let metric = match outcome {
+                    Outcome::Ready(text) if eng.active && !eng.focus_cache.is_secure &&
+                        !is_secure_event_input_enabled() &&
+                        eng.trial.receive(id,&text,now,Some(whisper::LIMIT)) => {
+                        if let Some(d) = eng.draft.as_mut().filter(|d| d.trial_id == Some(id) && d.fresh()) {
+                            d.whisper = eng.trial.whisper.clone();
+                        }
+                        TelemetryMetric::WhisperTrialReady
+                    }
+                    Outcome::TimedOut => TelemetryMetric::WhisperTrialTimeout,
+                    _ => TelemetryMetric::WhisperTrialFailed
+                };
+                eng.trial.whisper_failed = eng.trial.whisper.is_none();
+                eng.record_metric(metric,Some((now-release)*1000.));
+            });
+        });
     }
 
     pub fn prepare_review(&mut self) -> bool {
@@ -1322,6 +1415,9 @@ impl SpritzEngine {
             candidate: None, pending: None,
             nearby: d.source_choices.get(1).cloned(),
             apple: self.trial.result.clone(),
+            whisper: self.trial.whisper.clone(),
+            trial_id: self.trial.id,
+            evidence: self.review_anchor.as_ref().map(DictationReceipt::evidence),
         };
         if let (Some(pid), Some(el), Some(receipt)) =
             (d.target_pid, self.dictation_element.as_ref(), self.review_anchor.as_ref()) {
@@ -1346,9 +1442,12 @@ impl SpritzEngine {
         let Some(draft) = self.draft.as_ref().filter(|_| valid) else {
             return Err("Review unavailable. Check the text or review a fresh dictation.");
         };
+        let prediction = draft.evidence.as_ref().filter(|_| draft.apple.is_some() || draft.whisper.is_some())
+            .map(|context|context.predict(&draft.text,draft.context.observed_ms,[draft.apple.as_ref(),draft.whisper.as_ref()]));
         let compare = |text: &str| Review::compare(TelemetryStore::utc_day_now(), draft.context, topic, text, intended);
         let mut review = compare(&draft.text)
             .ok_or("Enter 1–512 intended words. Each text must fit within 16 KB.")?;
+        if let Some(prediction)=prediction {review.score_prediction(prediction,intended);}
         if let Some(r) = draft.nearby.as_deref().and_then(compare) {
             review.nearby_edits = Some(r.edits.total());
             review.nearby_exact = Some(r.exact);
@@ -1360,12 +1459,21 @@ impl SpritzEngine {
                 review.apple_ms = Some(*ms);
             }
         }
+        if let Some((text, ms)) = &draft.whisper {
+            if let Some(r) = compare(text) {
+                review.whisper_edits = Some(r.edits.total());
+                review.whisper_exact = Some(r.exact);
+                review.whisper_ms = Some(*ms);
+            }
+        }
         let pair = spritz_core::nearby::spelling(&draft.text, intended, topic, remember);
         if remember && pair.is_none() { return Err("Check the spelling before saving."); }
         let result = crate::reviews::report(Some(review), false).map_err(|_| "Could not save local review.")?;
         self.draft = None;
         self.review_anchor = None;
         self.review_context = None;
+        self.trial = Default::default();
+        self.notify_ui();
         let remembered = pair.is_some_and(|(key,value)| {
             !self.config.context_aliases.contains_key(&key)
                 && self.config.context_aliases.len() + self.spellings.entries.len() < 256
@@ -1622,11 +1730,10 @@ impl SpritzEngine {
         if !self.picker_visible {
             match input {
                 KeyInput::Char(_) | KeyInput::Backspace => {
-                    self.native_capture.cancel();
-                    // Once captured, keep the paired result for an in-place correction.
-                    if self.trial.id.is_some() && self.review_context.is_none() {
-                        self.trial = Default::default();
-                        self.notify_ui();
+                    if self.native_capture.active() {
+                        self.native_capture.cancel();
+                        self.record_metric(TelemetryMetric::NativeInterrupted, None);
+                        self.clear_dictation();
                     }
                     if let Some(pid) = self.focus_cache.focused_pid {
                         self.recent_typing.record(pid, monotonic_uptime_secs());
@@ -2001,17 +2108,23 @@ impl EventTapSink for SpritzEngine {
                 self.dictation_element = None;
                 self.receipt_capture_timer = None;
                 self.dictation_expiry_timer = None;
-                self.dictation.prepare_native(false);
+                self.dictation.clear(false);
+                use spritz_core::capture::{mode, Mode};
                 let field = &self.focus_cache;
-                if field.is_secure || is_secure_event_input_enabled()
-                    || self.config.exclude_bundle_ids.contains(&field.front_bundle) {
-                    self.trial = Default::default();
+                let safe = !field.is_secure && !is_secure_event_input_enabled()
+                    && !self.config.exclude_bundle_ids.contains(&field.front_bundle);
+                let plan = mode(
+                    safe, field.focused_pid.is_some(), self.chatgpt_watch.is_fn_hook_active(),
+                    field.have_field_info && field.is_editable,
+                );
+                self.trial.start(self.dictation.session_id, plan == Mode::AllowComparison);
+                if plan == Mode::Skip {
                     self.notify_ui();
                     return;
                 }
-                self.trial.start(self.dictation.session_id,
-                    self.chatgpt_watch.is_running() && field.have_field_info && field.is_editable && field.focused_pid.is_some());
                 if let Some(pid) = self.focus_cache.focused_pid {
+                    self.dictation.status = "Waiting for dictation".into();
+                    self.record_metric(TelemetryMetric::NativeObservationStarted, None);
                     let fg = self.focus_cache.bridge_focus_generation;
                     let alive = Arc::clone(&self.alive);
                     self.native_capture.start(pid, fg, move |ev| {
@@ -2046,10 +2159,11 @@ impl EventTapSink for SpritzEngine {
                 });
             }
             FnAction::Cancel => {
-                self.trial = Default::default();
-                self.notify_ui();
                 self.record_metric(TelemetryMetric::FnCancelled, None);
-                self.native_capture.cancel();
+                if self.native_capture.active() {
+                    self.native_capture.cancel();
+                    self.clear_dictation();
+                }
             }
         }
     }
@@ -2076,8 +2190,8 @@ impl EventTapSink for SpritzEngine {
     fn on_tap_lost(&mut self) {
         self.collapse_browser();
         self.native_capture.cancel();
-        self.trial = Default::default();
-        self.notify_ui();
+        self.draft = None;
+        self.clear_dictation();
         self.record_metric(TelemetryMetric::TapLost, None);
         self.poll_permissions();
     }

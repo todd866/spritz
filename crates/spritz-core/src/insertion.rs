@@ -116,6 +116,12 @@ impl DictatedInsertion {
         if caret_len_utf16 != 0 {
             return None;
         }
+        let (text, end) = Self::anchored(before, sel_loc_utf16, sel_len_utf16, after)?;
+        (caret_loc_utf16 == end).then_some(text)
+    }
+
+    pub(crate) fn anchored(before: &str, sel_loc_utf16: usize, sel_len_utf16: usize,
+                           after: &str) -> Option<(String,usize)> {
         let orig_u16: Vec<u16> = before.encode_utf16().collect();
         if sel_loc_utf16 > orig_u16.len() || sel_len_utf16 > orig_u16.len() - sel_loc_utf16 {
             return None;
@@ -130,16 +136,13 @@ impl DictatedInsertion {
         if !after_u16.starts_with(prefix) || !after_u16.ends_with(suffix) {
             return None;
         }
-        if caret_loc_utf16 != after_u16.len() - suffix.len() {
-            return None;
-        }
 
         let middle_u16 = &after_u16[prefix.len()..after_u16.len() - suffix.len()];
         let inserted = String::from_utf16(middle_u16).ok()?;
         if inserted.trim().is_empty() || inserted.len() > Self::MAX_UTF8_BYTES {
             return None;
         }
-        Some(inserted)
+        Some((inserted,after_u16.len()-suffix.len()))
     }
 }
 

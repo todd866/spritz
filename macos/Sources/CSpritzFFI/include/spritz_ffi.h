@@ -82,6 +82,8 @@ void spritz_handle_touchbar_request(
     const char *login_error
 );
 
+bool spritz_whisper_available(void);
+void spritz_whisper_audio(SpritzEngine *engine, uint64_t id, const int16_t *pcm, size_t count);
 void spritz_apple_comparison(SpritzEngine *engine, uint64_t id, const char *text);
 bool spritz_prepare_review(SpritzEngine *engine);
 bool spritz_review_pending(SpritzEngine *engine);

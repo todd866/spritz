@@ -746,6 +746,8 @@ impl FocusedElementCache {
         Some(pid)
     }
 
+    pub fn is_latest(&self, seq: u64) -> bool { self.refresh_seq == seq }
+
     pub fn next_refresh_seq(&mut self) -> u64 {
         self.refresh_seq = self.refresh_seq.wrapping_add(1);
         self.refresh_seq

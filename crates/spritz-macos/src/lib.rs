@@ -11,3 +11,4 @@ pub mod system_picker;
 pub mod touchbar_io;
 mod reviews;
 mod spellings;
+mod whisper;

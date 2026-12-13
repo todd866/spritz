@@ -45,7 +45,7 @@ fn identifier(s: &str) -> bool {
         && s.bytes().skip(1).any(|c| c.is_ascii_uppercase())
         && s.bytes().any(|c| c.is_ascii_lowercase())
 }
-fn bare(text: &str, start: usize, end: usize) -> bool {
+pub(crate) fn bare(text: &str, start: usize, end: usize) -> bool {
     let forbidden = |c: char| c.is_alphanumeric() || "_@/#%:=+-".contains(c);
     !text[..start].chars().next_back().is_some_and(forbidden)
         && !text[end..].chars().next().is_some_and(forbidden)
@@ -61,6 +61,30 @@ fn bare(text: &str, start: usize, end: usize) -> bool {
                 .is_some_and(char::is_alphanumeric))
 }
 
+// Ignore tokens touching a clipped outer boundary to avoid partial names.
+pub(crate) fn terms(left: &[u16], right: &[u16]) -> BTreeSet<String> {
+    let mut terms = BTreeSet::new();
+    for (side, lhs) in [(left, true), (right, false)] {
+        let clip = side.len() > WINDOW;
+        let units = if lhs {
+            &side[side.len().saturating_sub(WINDOW)..]
+        } else {
+            &side[..side.len().min(WINDOW)]
+        };
+        let s = String::from_utf16_lossy(units);
+        for (i, w) in s.unicode_word_indices() {
+            let end = i + w.len();
+            if w.len() <= 42
+                && !(clip && ((lhs && i == 0) || (!lhs && end == s.len())))
+                && bare(&s, i, end)
+            {
+                terms.insert(w.to_owned());
+            }
+        }
+    }
+    terms
+}
+
 // Offer at most one span. Only spelling and word breaks for distinctive names,
 // or an explicit user mapping whose exact destination occurs near the caret.
 pub fn suggest(
@@ -72,16 +96,7 @@ pub fn suggest(
     if text.len() > 16000 || aliases.len() > 256 {
         return None;
     }
-    let l = String::from_utf16_lossy(&left[left.len().saturating_sub(WINDOW)..]);
-    let r = String::from_utf16_lossy(&right[..right.len().min(WINDOW)]);
-    let terms: BTreeSet<&str> = [l.as_str(), r.as_str()]
-        .into_iter()
-        .flat_map(|side| {
-            side.unicode_word_indices().filter_map(move |(i, w)| {
-                (w.len() <= 42 && bare(side, i, i + w.len())).then_some(w)
-            })
-        })
-        .collect();
+    let terms = terms(left, right);
     let words: Vec<_> = text.unicode_word_indices().take(513).collect();
     if words.len() > 512 {
         return None;
@@ -103,7 +118,7 @@ pub fn suggest(
             }
             let compact = spoken.replace(' ', "");
             let custom = aliases.get(&spoken.to_ascii_lowercase());
-            for &term in &terms {
+            for term in terms.iter().map(String::as_str) {
                 if term == spoken || !term.bytes().all(|c| c.is_ascii_alphabetic()) {
                     continue;
                 }
@@ -184,6 +199,7 @@ mod tests {
             ("dose 10 mg", "dose 100 mg"),
             ("no fever", "fever"),
             ("sprint", &format!("Spritz {}", " ".repeat(321))),
+            ("sprint", &format!("NotSpritz{}", " ".repeat(314))),
         ] {
             assert_eq!(proposal(t, l, ""), None, "{t}");
         }
@@ -204,6 +220,9 @@ pub struct Trial {
     pub id: Option<u64>,
     pub released: Option<f64>,
     pub result: Option<(String, u64)>,
+    pub whisper: Option<(String, u64)>,
+    pub pending: Option<std::sync::Arc<()>>,
+    pub whisper_failed: bool,
 }
 impl Trial {
     pub fn start(&mut self, id: u64, eligible: bool) {
@@ -217,22 +236,48 @@ impl Trial {
             self.released = Some(now);
         }
     }
-    pub fn accept(&mut self, id: u64, text: &str, now: f64) {
-        let Some(at) = self.released else {
-            return;
+    pub fn accept(&mut self, id: u64, text: &str, now: f64) -> bool {
+        self.receive(id, text, now, None)
+    }
+    pub fn receive(&mut self, id: u64, text: &str, now: f64, whisper_limit: Option<u64>) -> bool {
+        let elapsed = now - self.released.unwrap_or(now);
+        let limit = whisper_limit.unwrap_or(5) as f64;
+        let slot = if whisper_limit.is_some() {
+            &mut self.whisper
+        } else {
+            &mut self.result
         };
-        let elapsed = now - at;
-        if self.id != Some(id)
-            || self.result.is_some()
-            || !(0.0..=5.0).contains(&elapsed)
-            || text.trim().is_empty()
-            || text.len() > 16000
-        {
-            return;
+        if !crate::capture::accept(
+            self.id == Some(id),
+            self.released.is_some(),
+            (0.0..=limit).contains(&elapsed),
+            slot.is_none(),
+            !text.trim().is_empty() && text.len() <= 16000,
+        ) {
+            return false;
         }
-        self.result = Some((text.trim().into(), (elapsed * 1000.0).round() as u64));
+        *slot = Some((text.trim().to_owned(), (elapsed * 1000.).round() as u64));
+        true
     }
 }
+#[test]
+fn simultaneous_streams_are_independent_and_expire() {
+    let mut t = Trial::default();
+    t.start(10, true);
+    t.release(1.);
+    assert!(t.receive(10, "local", 12., Some(20)));
+    assert!(!t.receive(10, "duplicate", 13., Some(20)));
+    assert!(!t.accept(10, "too late", 12.));
+    assert!(t.accept(10, "apple", 2.));
+    assert_eq!(t.whisper.as_ref().unwrap().1, 11000);
+    let token = std::sync::Arc::downgrade(t.pending.insert(std::sync::Arc::new(())));
+    t.start(11, true);
+    assert!(token.upgrade().is_none() && t.whisper.is_none() && t.result.is_none());
+    t.release(15.);
+    assert!(!t.receive(10, "stale", 16., Some(20)));
+    assert!(!t.receive(11, "expired", 36., Some(20)));
+}
+
 #[test]
 fn late_results_cannot_replace_a_new_hold() {
     let mut trial = Trial::default();

@@ -59,6 +59,15 @@ impl Edits {
         self.substitutions + self.missing + self.extra
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Simulation {
+    Late,
+    Kept,
+    Better,
+    Tied,
+    Worse,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Review {
     pub day: i64,
@@ -77,6 +86,14 @@ pub struct Review {
     pub apple_exact: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apple_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper_edits: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper_exact: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulation: Option<Simulation>,
 }
 
 impl Review {
@@ -84,6 +101,22 @@ impl Review {
         edits
             .cmp(&self.edits.total())
             .then_with(|| self.exact.cmp(&exact.unwrap_or(self.exact)))
+    }
+
+    pub fn score_prediction(&mut self, prediction: crate::choice::Prediction, intended: &str) {
+        self.simulation = if !prediction.timely {
+            Some(Simulation::Late)
+        } else if let Some(revised) = prediction.revised {
+            Self::compare(self.day, self.context, self.topic, &revised, intended).map(|other| {
+                match self.compare_alternative(other.edits.total(), Some(other.exact)) {
+                    std::cmp::Ordering::Less => Simulation::Better,
+                    std::cmp::Ordering::Equal => Simulation::Tied,
+                    std::cmp::Ordering::Greater => Simulation::Worse,
+                }
+            })
+        } else {
+            Some(Simulation::Kept)
+        };
     }
 
     // Align observed words to the user's reference. Prefer substitutions on ties.
@@ -148,6 +181,10 @@ impl Review {
             apple_edits: None,
             apple_exact: None,
             apple_ms: None,
+            whisper_edits: None,
+            whisper_exact: None,
+            whisper_ms: None,
+            simulation: None,
         })
     }
 }
@@ -203,6 +240,27 @@ mod tests {
         assert!(Review::compare(1, CTX, Topic::Names, "x", " ").is_none());
         assert!(Review::compare(1, CTX, Topic::Names, "x", &"word ".repeat(513)).is_none());
     }
+    #[test]
+    fn shadow_predictions_are_blind_and_store_only_the_outcome() {
+        let index = crate::choice::Evidence::new(&"Spritz".encode_utf16().collect::<Vec<_>>(), &[]);
+        for (intended, result) in [
+            ("open Spritz", Simulation::Better),
+            ("open sprint", Simulation::Worse),
+            ("open spring", Simulation::Tied),
+        ] {
+            let trial = index.predict(
+                "open sprint",
+                900,
+                [Some(&("Open Spritz.".into(), 800)), None],
+            );
+            let mut r = Review::compare(1, CTX, Topic::Names, "open sprint", intended).unwrap();
+            r.score_prediction(trial, intended);
+            assert_eq!(r.simulation, Some(result));
+            let json = serde_json::to_string(&r).unwrap();
+            assert!(!json.contains("Spritz") && !json.contains("sprint") && !json.contains("open"));
+        }
+    }
+
     #[test]
     fn no_free_text() {
         let r = Review::compare(1, CTX, Topic::Names, "sensitive", "private").unwrap();

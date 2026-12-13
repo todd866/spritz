@@ -45,26 +45,44 @@ struct DictationReview: View {
         _topic = State(initialValue: preview ? "Names" : "General")
         _sample = State(initialValue: current)
         _intended = State(initialValue: current?.candidate ?? current?.text ?? "")
-        _history = State(initialValue: preview ? "No saved reviews yet." : bridge.reviewHistory())
+        _history = State(initialValue: preview ? "Sample history · Names\nNearby vs inserted · 2 better · 1 tied · 0 worse\nApple vs inserted · 1 better · 2 tied · 0 worse" : bridge.reviewHistory())
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let sample {
                 let pair = preview ? "sprint → Spritz" : bridge.previewSpelling(sample.session, topic: topic, intended: intended)
-                let transcript = source == "Apple" ? sample.apple : source == "Nearby" ? sample.nearby : sample.text
-                if sample.apple != nil || sample.nearby != nil {
-                    Picker("Transcript", selection: $source) {
-                        Text("Inserted").tag("Inserted")
-                        if sample.nearby != nil { Text("Nearby").tag("Nearby") }
-                        if sample.apple != nil { Text("Apple").tag("Apple") }
-                    }.pickerStyle(.segmented).labelsHidden()
-                } else {
-                    Text("Inserted text").font(.headline)
+                let transcript = source == "Whisper" ? sample.whisper : source == "Apple" ? sample.apple : source == "Nearby" ? sample.nearby : sample.text
+                let timing = source == "Whisper" ? sample.whisperMs : source == "Apple" ? sample.appleMs : sample.observedMs
+                HStack {
+                    if sample.whisper != nil || sample.apple != nil || sample.nearby != nil {
+                        Picker("Transcript", selection: $source) {
+                            Text("Inserted").tag("Inserted")
+                            if sample.nearby != nil { Text("Nearby").tag("Nearby") }
+                            if sample.apple != nil { Text("Apple").tag("Apple") }
+                            if sample.whisper != nil { Text("Whisper").tag("Whisper") }
+                        }.pickerStyle(.segmented).labelsHidden()
+                    } else {
+                        Text("Inserted text").font(.headline)
+                    }
+                    Spacer(minLength: 4)
+                    if let timing {
+                        Text("\(timing) ms").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                            .fixedSize().help("Time from Fn release. Nearby uses the inserted text observation time.")
+                    }
+                }
+                if sample.pending == true {
+                    Label("Whisper is processing · save now to skip it", systemImage: "clock")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if sample.failed == true {
+                    Label("No Whisper result", systemImage: "waveform.slash").font(.caption).foregroundStyle(.secondary)
                 }
                 ScrollView {
-                    Text(transcript ?? sample.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(minHeight: 48, maxHeight: 92).id(source)
+                    Text(transcript ?? sample.text).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.padding(8).frame(minHeight: 46, maxHeight: 86)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                    .id(source)
                 HStack {
                     Text("What I meant").font(.headline)
                     Spacer()
@@ -141,17 +159,23 @@ struct DictationReview: View {
                 Text(history).monospacedDigit().textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.frame(minHeight: 64)
-            Text("Up to 100 reviews over 30 days. Timing runs from Fn release to stable text observed by Spritz.")
+            Text("Up to 100 reviews · 30 days · timings from Fn release")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .onChange(of: intended) { rememberedPair = "" }
         .onChange(of: topic) { rememberedPair = "" }
         .task(id: sample?.session) {
-            guard let id = sample?.session else { return }
+            guard let id = sample?.session, !preview else { return }
+            var tick = 0
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                if !bridge.reviewValid(id) {
+                tick += 1
+                guard sample?.session == id, !Task.isCancelled else { return }
+                if tick <= 22, let refreshed = bridge.reviewSource(), refreshed.session == id {
+                    // Refresh only observations. Never overwrite the user's reference.
+                    sample = refreshed
+                } else if !bridge.reviewValid(id) {
                     bridge.endReview()
                     discard("Review expired. Reopen for the latest dictation.")
                     return

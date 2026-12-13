@@ -155,6 +155,8 @@ final class SpritzBridge: ObservableObject {
     @Published private(set) var comparisonEnabled = false
     @Published private(set) var comparisonPending = false
     @Published private(set) var comparisonNeedsModel = false
+    @Published private(set) var whisperEnabled = false
+    @Published private(set) var whisperStatus = "Off"
     private var comparison: AnyObject?
 
     @available(macOS 27, *)
@@ -173,30 +175,47 @@ final class SpritzBridge: ObservableObject {
     }
 
     @available(macOS 27, *)
-    func toggleComparison() async {
+    func toggleComparison(whisper: Bool = false) async {
         guard !comparisonPending else { return }
-        if comparisonEnabled {
-            (comparison as? AppleComparison)?.cancel()
-            comparison = nil
-            comparisonStatus = "Off · this session"
-            comparisonEnabled = false
-            return
-        }
         comparisonPending = true
         defer { comparisonPending = false }
-        guard let locale = await AppleComparison.installedEnglish() else {
-            comparisonStatus = "Model missing"
-            comparisonNeedsModel = true
+        let local = comparison as? AppleComparison
+        let enableWhisper = whisper ? !whisperEnabled : whisperEnabled
+        let enableApple = whisper ? comparisonEnabled : !comparisonEnabled
+        var locale = local?.locale
+        if whisper && enableWhisper && !spritz_whisper_available() {
+            whisperStatus = "Install CLI + Turbo model"
             return
         }
-        comparisonNeedsModel = false
-        guard await AVCaptureDevice.requestAccess(for: .audio), engine != nil else {
-            comparisonStatus = "Microphone unavailable"
+        if !whisper && enableApple {
+            locale = await AppleComparison.installedEnglish()
+            guard locale != nil else {
+                comparisonStatus = "Model missing"
+                comparisonNeedsModel = true
+                return
+            }
+            comparisonNeedsModel = false
+        }
+        let next = enableWhisper || enableApple
+            ? await AppleComparison(locale: enableApple ? locale : nil, whisper: enableWhisper)
+            : nil
+        if enableApple && next?.format == nil {
+            comparisonStatus = "Format unavailable"
             return
         }
-        comparison = AppleComparison(locale:locale)
-        comparisonStatus = "On · " + locale.identifier
-        comparisonEnabled = true
+        if next != nil && local == nil {
+            guard await AVCaptureDevice.requestAccess(for: .audio), engine != nil else {
+                if whisper { whisperStatus = "Mic unavailable" }
+                else { comparisonStatus = "Mic unavailable" }
+                return
+            }
+        }
+        local?.cancel()
+        comparison = next
+        comparisonEnabled = enableApple
+        whisperEnabled = enableWhisper
+        comparisonStatus = enableApple ? "On · " + (locale?.identifier ?? "English") : "Off"
+        whisperStatus = enableWhisper ? "On · Turbo" : "Off"
     }
 
     private var engine: OpaquePointer?
@@ -312,9 +331,16 @@ final class SpritzBridge: ObservableObject {
         if let next = Self.decodeSnapshot(ptr: spritz_snapshot_json(engine)) {
             let permsChanged = next.allPermissionsGranted != snapshot.allPermissionsGranted
             if #available(macOS 27, *), let local = comparison as? AppleComparison {
-                local.update(id: next.shadowId, held: next.shadowHeld) { [weak self] id, text in
+                local.update(id: next.shadowId, held: next.shadowHeld) { [weak self] id, result in
                     guard let engine = self?.engine else { return }
-                    text.withCString { spritz_apple_comparison(engine,id,$0) }
+                    switch result {
+                    case let .apple(text):
+                        text.withCString { spritz_apple_comparison(engine, id, $0) }
+                    case let .whisper(samples):
+                        samples.withUnsafeBufferPointer {
+                            spritz_whisper_audio(engine, id, $0.baseAddress, $0.count)
+                        }
+                    }
                 }
             }
             snapshot = next
@@ -612,6 +638,12 @@ struct ReviewSource: Decodable {
     let text: String
     var nearby: String?
     var apple: String?
+    var whisper: String?
+    var observedMs: UInt64?
+    var appleMs: UInt64?
+    var whisperMs: UInt64?
+    var pending: Bool?
+    var failed: Bool?
 }
 
 extension SpritzBridge {

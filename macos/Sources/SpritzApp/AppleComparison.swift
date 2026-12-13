@@ -12,37 +12,70 @@ private final class LocalSpeechInput: @unchecked Sendable {
     private var ended = false
     private let stream = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(48))
     private var converter: AnalyzerInputConverter?
+    private var pcm: ComparisonPCM?
+    private let buffers = DispatchSemaphore(value: 32)
     private var failed = false
     var didFail: Bool { queue.sync { failed } }
 
     // All engine, format conversion and state changes run on this serial queue.
-    func start(format: AVAudioFormat) -> AsyncStream<AnalyzerInput> {
+    func start(format: AVAudioFormat?, whisper: Bool) -> AsyncStream<AnalyzerInput> {
         queue.async { [self] in
             guard !ended else { return }
             let mic = engine.inputNode
             let source = mic.outputFormat(forBus: 0)
             guard source.sampleRate > 0, source.channelCount > 0 else { fail(); return }
-            converter = AnalyzerInputConverter(analyzerFormat: format)
+            if let format { converter = AnalyzerInputConverter(analyzerFormat: format) }
+            if whisper { pcm = ComparisonPCM(source: source) }
+            guard converter != nil || pcm != nil else { fail(); return }
             mic.installTap(onBus: 0, bufferSize: 1024, format: source) { [weak self] buffer, time in
                 guard let self else { return }
-                self.queue.async { self.feed(buffer, time) }
+                guard self.buffers.wait(timeout: .now()) == .success else {
+                    self.queue.async { self.fail() }
+                    return
+                }
+                self.queue.async {
+                    defer { self.buffers.signal() }
+                    self.feed(buffer, time)
+                }
             }
             tapped = true
-            do { try engine.start() } catch { fail() }
+            do { try engine.start() } catch { fail(); return }
+            // Bound recording even if the main thread is delayed.
+            queue.asyncAfter(deadline: .now() + 60) { [weak self] in
+                guard let self, !self.ended else { return }
+                self.fail()
+            }
         }
         return stream.stream
     }
 
     private func feed(_ buffer: AVAudioPCMBuffer, _ time: AVAudioTime) {
-        guard !ended, let converter else { return }
+        guard !ended else { return }
+        pcm?.feed(buffer)
+        guard let converter else { return }
         do {
             for input in try converter.convert(buffer, at: time) {
-                guard case .enqueued = stream.continuation.yield(input) else { fail(); return }
+                guard case .enqueued = stream.continuation.yield(input) else { dropApple(); return }
             }
-        } catch { fail() }
+        } catch { dropApple() }
     }
 
-    private func fail() { failed = true; finish() }
+    private func dropApple() {
+        converter = nil
+        failed = true
+        stream.continuation.finish()
+        if pcm == nil { finish() }
+    }
+
+    private func fail() { failed = true; pcm = nil; finish() }
+    func release(_ completion: @escaping @Sendable ([Int16]) -> Void) {
+        queue.async {
+            guard !self.ended else { return }
+            let data = self.pcm?.finish()
+            self.finish()
+            if let data { completion(data) }
+        }
+    }
     func stop() { queue.async { self.finish() } }
     private func finish() {
         guard !ended else { return }
@@ -57,6 +90,7 @@ private final class LocalSpeechInput: @unchecked Sendable {
             } catch { failed = true }
         } else { failed = true }
         converter = nil
+        pcm = nil
         stream.continuation.finish()
     }
 }
@@ -64,14 +98,26 @@ private final class LocalSpeechInput: @unchecked Sendable {
 @available(macOS 27, *)
 @MainActor
 final class AppleComparison {
+    enum Result: Sendable { case apple(String), whisper([Int16]) }
     private var current: UInt64?
     private var input: LocalSpeechInput?
     private var worker: Task<Void,Never>?
     private var deadline: Task<Void,Never>?
     private var released = false
-    let locale: Locale
+    let locale: Locale?
+    let format: AVAudioFormat?
+    let whisper: Bool
 
-    init(locale: Locale) { self.locale = locale }
+    init(locale: Locale?, whisper: Bool) async {
+        self.locale = locale
+        self.whisper = whisper
+        if let locale {
+            let module = SpeechTranscriber(locale: locale, preset: .transcription)
+            format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
+        } else {
+            format = nil
+        }
+    }
 
     static func installedEnglish() async -> Locale? {
         guard SpeechTranscriber.isAvailable else { return nil }
@@ -106,12 +152,17 @@ final class AppleComparison {
         released = false
     }
 
-    func update(id: UInt64?, held: Bool, done: @escaping @MainActor @Sendable (UInt64,String) -> Void) {
+    func update(id: UInt64?, held: Bool, done: @escaping @MainActor @Sendable (UInt64,Result) -> Void) {
         guard let id else { cancel(); return }
         if current == id {
             if !held && !released {
                 released = true
-                input?.stop()
+                input?.release { [weak self] pcm in
+                    Task { @MainActor in
+                        guard self?.current == id, self?.released == true else { return }
+                        done(id, .whisper(pcm))
+                    }
+                }
                 limit(seconds: 5)
             }
             return
@@ -122,14 +173,12 @@ final class AppleComparison {
         let source = LocalSpeechInput()
         input = source
         limit(seconds: 60)
-        let locale = self.locale
+        let audio = source.start(format: format, whisper: whisper)
+        guard let locale, format != nil else { return }
         worker = Task { [weak self] in
-            let text = await Self.recognize(source, locale)
-            source.stop()
+            let text = await Self.recognize(source, locale, audio)
             guard !Task.isCancelled, let self, self.current == id else { return }
-            if self.released, let text, !text.isEmpty { done(id,text) }
-            self.input = nil
-            self.deadline?.cancel()
+            if self.released, let text, !text.isEmpty { done(id, .apple(text)) }
         }
     }
 
@@ -142,11 +191,11 @@ final class AppleComparison {
         }
     }
 
-    nonisolated private static func recognize(_ source: LocalSpeechInput, _ locale: Locale) async -> String? {
+    nonisolated private static func recognize(_ source: LocalSpeechInput, _ locale: Locale,
+                                               _ audio: AsyncStream<AnalyzerInput>) async -> String? {
         let module = SpeechTranscriber(locale: locale, preset: .transcription)
         let analyzer = SpeechAnalyzer(modules: [module])
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:[module]),
-              !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { return nil }
         return await withTaskCancellationHandler {
             let reader = Task<String,Error> {
                 var text = ""
@@ -156,7 +205,6 @@ final class AppleComparison {
                 return text
             }
             do {
-                let audio = source.start(format: format)
                 guard let last = try await analyzer.analyzeSequence(audio) else {
                     reader.cancel(); await analyzer.cancelAndFinishNow(); return nil
                 }

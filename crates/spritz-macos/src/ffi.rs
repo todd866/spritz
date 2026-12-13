@@ -86,14 +86,16 @@ pub extern "C" fn spritz_snapshot_json(engine: *const SpritzEngine) -> *mut c_ch
 pub extern "C" fn spritz_preview_snapshot_json(
     with_alternatives: bool,
 ) -> *mut c_char {
-    // Pure render helper for --render-preview without spawning an event tap.
-    let mut cfg = SpritzConfig::load_or_default(&SpritzConfig::default_path());
-    if cfg.skin_tone == spritz_core::emoji::SkinTone::Default {
-        cfg.skin_tone = spritz_core::emoji::SkinTone::Light;
-    }
-    let st = spritz_core::config::SpritzState::load_or_default(
-        &spritz_core::config::SpritzState::default_path(),
-    );
+    // Public previews and the initial placeholder must never include local
+    // usage, account paths, bindings or preferences.
+    let cfg = SpritzConfig {
+        skin_tone: spritz_core::emoji::SkinTone::Light,
+        ..Default::default()
+    };
+    let st = spritz_core::config::SpritzState {
+        total_emoji_inserted: 1200,
+        ..Default::default()
+    };
     let db = spritz_core::db::EmojiDatabase::global();
     let model = spritz_core::slots::PickerModel::open(
         db,
@@ -193,7 +195,7 @@ pub extern "C" fn spritz_preview_snapshot_json(
         chatgpt_fn_hook_active: true,
         chatgpt_hook_label: "ChatGPT Dictate".into(),
         total_emoji_inserted: st.total_emoji_inserted,
-        config_path: SpritzConfig::default_path().to_string_lossy().into_owned(),
+        config_path: String::new(),
         picker: Some(crate::engine::PickerViewDto {
             mode: model.mode,
             available_modes: model.available_modes(),
@@ -531,15 +533,24 @@ pub extern "C" fn spritz_review_valid(engine: *const SpritzEngine, id: u64) -> b
 
 #[no_mangle]
 pub extern "C" fn spritz_end_review(engine: *mut SpritzEngine) {
-    if let Some(e) = unsafe { engine.as_mut() } { e.draft = None; }
+    if let Some(e) = unsafe { engine.as_mut() } { e.end_review(); }
 }
 
 #[no_mangle]
 pub extern "C" fn spritz_review_source(engine: *const SpritzEngine) -> *mut c_char {
-    let Some(d) = (unsafe { engine.as_ref() }).and_then(|e| e.draft.as_ref()).filter(|d| d.fresh()) else {
-        return std::ptr::null_mut();
-    };
-    into_c_string(serde_json::json!({"session":d.session, "text":d.text, "candidate":d.candidate, "nearby":d.nearby, "apple":d.apple.as_ref().map(|x| &x.0)}).to_string())
+    let Some(e) = (unsafe { engine.as_ref() }) else {return std::ptr::null_mut()};
+    let Some(d) = e.draft.as_ref().filter(|d| d.fresh()) else {return std::ptr::null_mut()};
+    let current = d.trial_id.is_some() && d.trial_id == e.trial.id;
+    into_c_string(serde_json::json!({
+        "session":d.session, "text":d.text, "candidate":d.candidate, "nearby":d.nearby,
+        "apple":d.apple.as_ref().map(|x| &x.0),
+        "whisper":d.whisper.as_ref().map(|x| &x.0),
+        "observedMs":d.context.observed_ms,
+        "appleMs":d.apple.as_ref().map(|x| x.1),
+        "whisperMs":d.whisper.as_ref().map(|x| x.1),
+        "pending":current && e.trial.pending.is_some(),
+        "failed":current && e.trial.whisper_failed
+    }).to_string())
 }
 
 #[no_mangle]
@@ -595,7 +606,20 @@ pub extern "C" fn spritz_review_history(erase: bool) -> *mut c_char {
 pub extern "C" fn spritz_apple_comparison(engine:*mut SpritzEngine, id:u64, text:*const c_char) {
     if let Some(eng) = unsafe { engine.as_mut() } {
         if let Some(result) = cstr_to_string(text) {
-            eng.trial.accept(id, &result, crate::cf::monotonic_uptime_secs());
+            eng.apple_result(id, &result);
         }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn spritz_whisper_available() -> bool {
+    crate::whisper::available().is_some()
+}
+
+#[no_mangle]
+pub extern "C" fn spritz_whisper_audio(engine:*mut SpritzEngine, id:u64, pcm:*const i16, count:usize) {
+    if pcm.is_null() || count==0 || count>crate::whisper::MAX_SAMPLES {return;}
+    if let Some(eng) = unsafe {engine.as_mut()} {
+        eng.start_whisper(id,unsafe {std::slice::from_raw_parts(pcm,count)});
     }
 }

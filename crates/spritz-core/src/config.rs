@@ -17,6 +17,9 @@ pub struct SpritzConfig {
     pub use_frequency_boost: bool,
     pub voice_mode: VoiceMode,
     pub refinement_provider: RefinementProvider,
+    // Retain preferences from other builds when changing a single setting.
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, toml::Value>,
     pub context_aliases: HashMap<String, String>,
     pub exclude_bundle_ids: Vec<String>,
     pub prior_fn_usage_type: Option<i32>,
@@ -33,6 +36,7 @@ impl Default for SpritzConfig {
             use_frequency_boost: true,
             voice_mode: VoiceMode::ChatGptPassthrough,
             refinement_provider: RefinementProvider::Antigravity,
+            extra: Default::default(),
             context_aliases: HashMap::new(),
             exclude_bundle_ids: Vec::new(),
             prior_fn_usage_type: None,
@@ -169,6 +173,24 @@ pub fn write_atomic_0600(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retains_legacy_settings() {
+        let raw = r#"local_fallback_enabled = true
+custom_vocabulary = ["Test"]
+[dictation_replacements]
+example = "Example"
+[context_aliases]
+"swift ui" = "SwiftUI"
+"#;
+        let mut cfg: SpritzConfig = toml::from_str(raw).unwrap();
+        cfg.launch_at_login = false;
+        let again: SpritzConfig = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(again.extra, cfg.extra);
+        assert_eq!(again.extra.len(), 3);
+        assert_eq!(again.context_aliases["swift ui"], "SwiftUI");
+        assert!(!again.launch_at_login);
+    }
 
     #[test]
     fn config_and_state_roundtrip() {

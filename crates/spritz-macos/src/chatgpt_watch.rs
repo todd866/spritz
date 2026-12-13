@@ -124,7 +124,6 @@ impl ChatGptWatcher {
         std::mem::take(&mut self.state.lock().unwrap().changed)
     }
 
-    #[cfg(test)]
     pub fn is_fn_hook_active(&self) -> bool {
         self.state.lock().unwrap().status == FOUND
     }

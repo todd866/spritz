@@ -1,4 +1,4 @@
-use spritz_core::feedback::Review;
+use spritz_core::feedback::{Review, Simulation};
 use spritz_core::telemetry::{default_telemetry_path, TelemetryStore};
 use std::fs;
 use std::io::{self, Write};
@@ -75,16 +75,30 @@ fn format_reviews(rows: &[Review], day: i64) -> String {
         summary.push_str(&format!(
             "\n{label} · {topic} · {count} reviewed · edits {changes} · words {words}"
         ));
-        for (label, nearby) in [("Nearby", true), ("Apple", false)] {
+        let outcomes = |kind| {
+            samples
+                .iter()
+                .filter(|s| s.simulation == Some(kind))
+                .count()
+        };
+        let late = outcomes(Simulation::Late);
+        let kept = outcomes(Simulation::Kept);
+        let wins = outcomes(Simulation::Better);
+        let ties = outcomes(Simulation::Tied);
+        let losses = outcomes(Simulation::Worse);
+        if late + kept + wins + ties + losses > 0 {
+            summary.push_str(&format!("\nSimulated +250 ms · {late} late · {kept} kept\nChanges · {wins} better · {ties} tied · {losses} worse"));
+        }
+        for label in ["Nearby", "Apple", "Whisper"] {
             let mut counts = [0usize; 3];
-            let mut apple = Vec::new();
+            let mut times = Vec::new();
             let mut inserted = Vec::new();
             let mut totals = [0usize; 3];
             for r in &samples {
-                let (Some(other), exact) = (if nearby {
-                    (r.nearby_edits, r.nearby_exact)
-                } else {
-                    (r.apple_edits, r.apple_exact)
+                let (Some(other), exact, time) = (match label {
+                    "Nearby" => (r.nearby_edits, r.nearby_exact, None),
+                    "Apple" => (r.apple_edits, r.apple_exact, r.apple_ms),
+                    _ => (r.whisper_edits, r.whisper_exact, r.whisper_ms),
                 }) else {
                     continue;
                 };
@@ -97,11 +111,9 @@ fn format_reviews(rows: &[Review], day: i64) -> String {
                 totals[0] += other;
                 totals[1] += r.edits.total();
                 totals[2] += r.intended_words;
-                if !nearby {
-                    if let Some(ms) = r.apple_ms {
-                        apple.push(ms);
-                        inserted.push(r.context.observed_ms);
-                    }
+                if let Some(ms) = time {
+                    times.push(ms);
+                    inserted.push(r.context.observed_ms);
                 }
             }
             let pairs = counts.iter().sum::<usize>();
@@ -112,15 +124,15 @@ fn format_reviews(rows: &[Review], day: i64) -> String {
                 "\n{label} vs inserted · {} better · {} tied · {} worse\n{pairs}/{count} paired · {} vs {} edits · words {}",
                 counts[0], counts[1], counts[2], totals[0], totals[1], totals[2]
             ));
-            if !apple.is_empty() {
-                let n = apple.len();
-                apple.sort_unstable();
+            if !times.is_empty() {
+                let n = times.len();
+                times.sort_unstable();
                 inserted.sort_unstable();
                 let p50 = (n - 1) / 2;
                 let p95 = (95 * n).div_ceil(100) - 1;
                 summary.push_str(&format!(
                     "\n{n} timed · p50 {} vs {} ms · p95 {} vs {} ms",
-                    apple[p50], inserted[p50], apple[p95], inserted[p95]
+                    times[p50], inserted[p50], times[p95], inserted[p95]
                 ));
             }
         }
@@ -162,6 +174,12 @@ fn format_reviews(rows: &[Review], day: i64) -> String {
         if let (Some(n), Some(ms)) = (r.apple_edits, r.apple_ms) {
             result.push_str(&format!(" · Apple {ms} ms, edits {n}"));
         }
+        if let (Some(n), Some(ms)) = (r.whisper_edits, r.whisper_ms) {
+            result.push_str(&format!(" · Whisper {ms} ms, edits {n}"));
+        }
+        if let Some(sim) = r.simulation {
+            result.push_str(&format!(" · Simulation {sim:?}"));
+        }
         lines.push(format!(
             "{age} · {build} · {} ms\n{:?} · {:?} · {} · intended words {}\n{}",
             c.observed_ms, r.topic, c.surface, field, r.intended_words, result
@@ -197,12 +215,20 @@ mod tests {
             "a",
         )
         .unwrap();
+        first.simulation = Some(Simulation::Better);
+        second.simulation = Some(Simulation::Late);
+        first.whisper_edits = Some(1);
+        first.whisper_ms = Some(1700);
         first.nearby_edits = Some(0);
         second.apple_edits = Some(1);
         second.apple_ms = Some(350);
         let text = format_reviews(&[first, second, other], 5);
         assert!(text.contains("Nearby vs inserted · 1 better · 0 tied · 0 worse"));
         assert!(text.contains("Apple vs inserted · 0 better · 0 tied · 1 worse"));
+        assert!(text.contains("Simulated +250 ms · 1 late · 0 kept"));
+        assert!(text.contains("Changes · 1 better · 0 tied · 0 worse"));
+        assert!(text.contains("Whisper vs inserted · 0 better · 1 tied · 0 worse"));
+        assert!(text.contains("1 timed · p50 1700 vs 1020 ms"));
         assert!(text.contains("Apple 350 ms"));
         assert!(text.contains("1/2 paired · 1 vs 0 edits · words 1"));
         assert!(text.contains("1 timed · p50 350 vs 1020 ms"));
@@ -252,6 +278,9 @@ pub struct Draft {
     pub candidate: Option<String>,
     pub nearby: Option<String>,
     pub apple: Option<(String, u64)>,
+    pub whisper: Option<(String, u64)>,
+    pub trial_id: Option<u64>,
+    pub evidence: Option<spritz_core::choice::Evidence>,
     pub pending: Option<std::sync::mpsc::Receiver<Option<String>>>,
 }
 

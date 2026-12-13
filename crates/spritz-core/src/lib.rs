@@ -12,3 +12,5 @@ pub mod telemetry;
 pub mod touchbar;
 pub mod feedback;
 pub mod nearby;
+pub mod capture;
+pub mod choice;
